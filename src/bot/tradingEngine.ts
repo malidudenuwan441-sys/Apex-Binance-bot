@@ -1,0 +1,1990 @@
+import crypto from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { evaluateBillWilliamsSignals, getMacroTimeframe } from './billWilliams.ts';
+import { binanceClient } from './binanceClient.ts';
+import { botLogger } from './logger.ts';
+import { MarketStream } from './marketStream.ts';
+import { newsEventService } from './newsEventService.ts';
+import { computeProfitLock } from './profitLock.ts';
+import { getDefaultBotState, loadBotState, saveBotState } from './stateStore.ts';
+import { tradingViewClient } from './tradingViewClient.ts';
+import type {
+  BotState,
+  CandleTimeframe,
+  ExitReason,
+  IndicatorSnapshot,
+  MarketType,
+  NewsEventSnapshot,
+  PositionSide,
+  SignalAction,
+  TradeRecord,
+  WebhookPayload,
+} from './types.ts';
+
+const STRATEGY_FALLBACK_MS = 10000;
+const RISK_FALLBACK_MS = 5000;
+const ALLOWED_TIMEFRAMES = new Set<CandleTimeframe>(['1m', '3m', '5m', '15m', '30m', '1h', '4h']);
+
+export interface WebhookResult {
+  status: 'executed' | 'ignored';
+  reason?: string;
+  action: SignalAction;
+  symbol: string;
+  trade?: TradeRecord;
+  state: BotState;
+}
+
+export interface StartBotResult {
+  actionSummary: string;
+  executedSignal: SignalAction | null;
+  state: BotState;
+  indicator: IndicatorSnapshot | null;
+}
+
+export interface ConfigUpdatePayload {
+  symbol?: string;
+  marketType?: MarketType;
+  leverage?: number;
+  quoteAmountUsdt?: number;
+  stopLossPercent?: number;
+  takeProfitPercent?: number;
+  trailingStopEnabled?: boolean;
+  trailingActivationPercent?: number;
+  trailingCallbackPercent?: number;
+  feePercentPerSide?: number;
+  maxConsecutiveLosses?: number;
+  stopLossPollMs?: number;
+  autoStrategyEnabled?: boolean;
+  timeframe?: CandleTimeframe;
+  autoRotateCoins?: boolean;
+  newsEventTradingEnabled?: boolean;
+  watchlistSymbols?: string[];
+  maxDailyLossUsdt?: number;
+  paperDryRun?: boolean;
+}
+
+export class TradingEngine extends EventEmitter {
+  private state: BotState;
+  private mutexTail: Promise<void> = Promise.resolve();
+  private stopLossTimer: ReturnType<typeof setInterval> | null = null;
+  private strategyTimer: ReturnType<typeof setInterval> | null = null;
+  private indicatorSnapshot: IndicatorSnapshot | null = null;
+  private newsSnapshot: NewsEventSnapshot | null = null;
+  private stream = new MarketStream();
+  private livePrice: number | null = null;
+  private lastTickAt: number | null = null;
+  private tickRiskBusy = false;
+  private lastRiskEvalPrice: number | null = null;
+  private lastLiveEntryCandleCloseTime: number | null = null;
+  private lastWatchlistScanAt = 0;
+  private lastEventSpikeScanAt = 0;
+  private lastFocusSwitchAt = 0;
+  private lastExchangeSlCheckAt = 0;
+  private lastClosedAtBySymbol = new Map<string, { atMs: number; side: PositionSide; pnlUsdt: number }>();
+  private postCloseScanTimer: ReturnType<typeof setTimeout> | null = null;
+  private isShuttingDown = false;
+
+  constructor() {
+    super();
+    this.state = loadBotState();
+    this.livePrice = this.state.lastCheckedPrice;
+  }
+
+  private ensureDailyPnlWindow(): void {
+    const today = new Date().toISOString().slice(0, 10);
+    if (this.state.dailyLossDate !== today) {
+      this.state.dailyLossDate = today;
+      this.state.dailyRealizedPnlUsdt = 0;
+      if (this.state.paused && this.state.pauseReason?.startsWith('Daily max loss limit')) {
+        this.state.paused = false;
+        this.state.pauseReason = null;
+        botLogger.info('STATE', `New UTC day (${today}): daily PnL counter reset and daily loss pause lifted.`);
+      }
+    }
+  }
+
+  private emitChange(): void {
+    this.emit('change');
+  }
+
+  start(): void {
+    this.setupMarketStream();
+    this.restartRiskFallbackPoller();
+    this.restartStrategyFallbackPoller();
+    botLogger.info(
+      'SYSTEM',
+      `Autonomous TradingEngine started (running=${this.state.botRunning}, ${binanceClient.getExecutionMode(this.state.paperDryRun, this.state.marketType)} ${this.state.marketType}, tf=${this.state.timeframe}+${getMacroTimeframe(this.state.timeframe)})`
+    );
+  }
+
+  stop(): void {
+    this.isShuttingDown = true;
+    this.stream.stop();
+    if (this.stopLossTimer) {
+      clearInterval(this.stopLossTimer);
+      this.stopLossTimer = null;
+    }
+    if (this.strategyTimer) {
+      clearInterval(this.strategyTimer);
+      this.strategyTimer = null;
+    }
+    if (this.postCloseScanTimer) {
+      clearTimeout(this.postCloseScanTimer);
+      this.postCloseScanTimer = null;
+    }
+    saveBotState(this.state);
+    botLogger.info('SYSTEM', 'TradingEngine stopped cleanly and state.json flushed');
+  }
+
+  private setupMarketStream(): void {
+    this.stream.removeAllListeners();
+
+    this.stream.on('status', () => {
+      this.emitChange();
+    });
+
+    this.stream.on('tick', ({ price, eventTime }) => {
+      if (this.isShuttingDown) return;
+      this.livePrice = price;
+      this.lastTickAt = eventTime;
+      this.state.lastCheckedPrice = price;
+
+      if (this.indicatorSnapshot) {
+        const candles = this.indicatorSnapshot.chartCandles;
+        let nextCandles = candles;
+        if (candles.length > 0 && this.indicatorSnapshot.formingCloseTime !== null) {
+          const last = candles[candles.length - 1];
+          nextCandles = [
+            ...candles.slice(0, -1),
+            {
+              ...last,
+              high: Math.max(last.high, price),
+              low: Math.min(last.low, price),
+              close: price,
+            },
+          ];
+        }
+        this.indicatorSnapshot = {
+          ...this.indicatorSnapshot,
+          formingClosePrice: price,
+          chartCandles: nextCandles,
+        };
+      }
+
+      this.emitChange();
+
+      // Instant 0ms SL / TP / Trailing Profit evaluation on every live tick
+      if (this.state.inPosition && !this.tickRiskBusy) {
+        const prev = this.lastRiskEvalPrice;
+        if (prev === null || Math.abs(price - prev) / prev >= 0.0001) {
+          this.lastRiskEvalPrice = price;
+          this.tickRiskBusy = true;
+          void this.evaluateRiskAtPrice(price).finally(() => {
+            this.tickRiskBusy = false;
+          });
+        }
+      }
+    });
+
+    this.stream.on('kline', ({ candle, isClosed }) => {
+      if (this.isShuttingDown) return;
+      this.livePrice = candle.close;
+      this.lastTickAt = Date.now();
+      this.state.lastCheckedPrice = candle.close;
+
+      if (this.indicatorSnapshot) {
+        const openSec = Math.floor(candle.openTime / 1000);
+        const candles = this.indicatorSnapshot.chartCandles;
+        let nextCandles = candles;
+        if (candles.length > 0) {
+          const last = candles[candles.length - 1];
+          const updatedBar = {
+            time: openSec,
+            open: candle.open,
+            high: candle.high,
+            low: candle.low,
+            close: candle.close,
+          };
+          if (last.time === openSec) {
+            nextCandles = [...candles.slice(0, -1), { ...last, ...updatedBar }];
+          } else if (openSec > last.time) {
+            nextCandles = [...candles.slice(-89), updatedBar];
+          }
+        }
+
+        this.indicatorSnapshot = {
+          ...this.indicatorSnapshot,
+          formingCloseTime: isClosed ? null : candle.closeTime,
+          formingOpenPrice: candle.open,
+          formingClosePrice: candle.close,
+          chartCandles: nextCandles,
+        };
+      }
+
+      this.emitChange();
+
+      if (isClosed) {
+        // Immediate candle-close evaluation with 0ms delay
+        void this.evaluateAutoStrategy();
+      }
+    });
+
+    this.stream.start(this.state.symbol, this.state.timeframe);
+  }
+
+  getState(): BotState {
+    return {
+      ...this.state,
+      tradeHistory: [...this.state.tradeHistory],
+    };
+  }
+
+  getIndicatorSnapshot(): IndicatorSnapshot | null {
+    return this.indicatorSnapshot;
+  }
+
+  getNewsEventSnapshot(): NewsEventSnapshot | null {
+    return this.newsSnapshot;
+  }
+
+  async getLiveNewsSnapshot(forceRefresh = false): Promise<NewsEventSnapshot | null> {
+    try {
+      const base = await newsEventService.getSnapshot(forceRefresh);
+      const spike = await newsEventService.evaluateEventSpike(this.state.symbol, base).catch(() => null);
+      const enriched: NewsEventSnapshot = {
+        ...base,
+        lastSpike: spike ?? base.lastSpike,
+      };
+      this.newsSnapshot = enriched;
+      return enriched;
+    } catch {
+      return this.newsSnapshot;
+    }
+  }
+
+  getLiveMarketInfo(): { livePrice: number | null; streamConnected: boolean; lastTickAt: number | null } {
+    return {
+      livePrice: this.livePrice ?? this.state.lastCheckedPrice,
+      streamConnected: this.stream.isConnected(),
+      lastTickAt: this.lastTickAt,
+    };
+  }
+
+  private restartRiskFallbackPoller(): void {
+    if (this.stopLossTimer) {
+      clearInterval(this.stopLossTimer);
+      this.stopLossTimer = null;
+    }
+    if (this.isShuttingDown) {
+      return;
+    }
+    this.stopLossTimer = setInterval(() => {
+      void this.checkStopLoss();
+    }, RISK_FALLBACK_MS);
+  }
+
+  private restartStrategyFallbackPoller(): void {
+    if (this.strategyTimer) {
+      clearInterval(this.strategyTimer);
+      this.strategyTimer = null;
+    }
+    if (this.isShuttingDown) {
+      return;
+    }
+    void this.evaluateAutoStrategy();
+    this.strategyTimer = setInterval(() => {
+      void this.evaluateAutoStrategy();
+    }, STRATEGY_FALLBACK_MS);
+  }
+
+  private runExclusive<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.mutexTail.then(task, task);
+    this.mutexTail = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  }
+
+  private async fetchAndEvaluateSnapshot(symbol: string, timeframe: CandleTimeframe): Promise<IndicatorSnapshot> {
+    const macroTf = getMacroTimeframe(timeframe);
+    const [klines, macroKlines, externalSignals, tradingView] = await Promise.all([
+      binanceClient.getKlines(symbol, timeframe, 420),
+      binanceClient.getKlines(symbol, macroTf, 120).catch(() => []),
+      binanceClient.getExternalMarketSignals(symbol).catch(() => null),
+      tradingViewClient.getSignals(symbol, this.state.marketType).catch(() => null),
+    ]);
+
+    const snapshot = evaluateBillWilliamsSignals(
+      symbol,
+      timeframe,
+      klines,
+      macroKlines,
+      this.state.feePercentPerSide
+    );
+    snapshot.externalSignals = externalSignals;
+    snapshot.tradingView = tradingView;
+
+    // Override forming price with fastest live WebSocket price only for the currently streamed symbol
+    if (symbol === this.state.symbol && this.livePrice && this.livePrice > 0) {
+      snapshot.formingClosePrice = this.livePrice;
+    }
+
+    this.applyExternalConsensusSignal(snapshot);
+
+    return snapshot;
+  }
+
+  private applyExternalConsensusSignal(snapshot: IndicatorSnapshot): void {
+    if (snapshot.error || snapshot.pendingSignal || snapshot.liveSignal || snapshot.regime === 'LOW_VOLATILITY') {
+      return;
+    }
+
+    const hist = snapshot.historicalStats;
+    const poorHistoricalEdge = Boolean(
+      hist &&
+        hist.trades >= 3 &&
+        (hist.winRate < 46 || (hist.winRate <= 52 && hist.netPnlPct <= -0.25))
+    );
+    if (poorHistoricalEdge) {
+      return;
+    }
+
+    const tv = snapshot.tradingView;
+    const ext = snapshot.externalSignals;
+    if (!tv) {
+      return;
+    }
+
+    const formingUp =
+      snapshot.formingOpenPrice !== null &&
+      snapshot.formingClosePrice !== null &&
+      snapshot.formingClosePrice > snapshot.formingOpenPrice;
+    const formingDown =
+      snapshot.formingOpenPrice !== null &&
+      snapshot.formingClosePrice !== null &&
+      snapshot.formingClosePrice < snapshot.formingOpenPrice;
+
+    const formingMovePct =
+      snapshot.formingOpenPrice && snapshot.formingClosePrice && snapshot.formingOpenPrice > 0
+        ? (Math.abs(snapshot.formingClosePrice - snapshot.formingOpenPrice) / snapshot.formingOpenPrice) * 100
+        : 0;
+    const maxSingleCandleMovePct = Math.max(1.45, snapshot.atrPercent * 4.2);
+
+    const bullFlowConfirmed =
+      ext?.bias === 'BULLISH' || ((ext?.takerBuySellRatio ?? 1) >= 1.06 && ext?.bias !== 'BEARISH');
+    const bearFlowConfirmed =
+      ext?.bias === 'BEARISH' || ((ext?.takerBuySellRatio ?? 1) <= 0.95 && ext?.bias !== 'BULLISH');
+
+    const heavyLiveBearBlock = Boolean(ext && ext.takerBuySellRatio <= 0.85 && ext.consensusScore <= -30);
+    const heavyLiveBullBlock = Boolean(ext && ext.takerBuySellRatio >= 1.15 && ext.consensusScore >= 30);
+
+    const isStrongTvBuy = tv.rating5m === 'STRONG_BUY' && (tv.rating15m === 'BUY' || tv.rating15m === 'STRONG_BUY');
+    const isStrongTvSell = tv.rating5m === 'STRONG_SELL' && (tv.rating15m === 'SELL' || tv.rating15m === 'STRONG_SELL');
+
+    const strongTvBuy =
+      isStrongTvBuy ||
+      (tv.rating5m === 'BUY' && tv.score5m >= 0.2 && bullFlowConfirmed && (tv.rating15m === 'BUY' || tv.rating15m === 'STRONG_BUY'));
+
+    const strongTvSell =
+      isStrongTvSell ||
+      (tv.rating5m === 'SELL' && tv.score5m <= -0.2 && bearFlowConfirmed && (tv.rating15m === 'SELL' || tv.rating15m === 'STRONG_SELL'));
+
+    const liveBrokenUp =
+      snapshot.formingClosePrice !== null &&
+      snapshot.formingClosePrice > snapshot.emaFast &&
+      snapshot.formingClosePrice > snapshot.emaSlow;
+    const liveBrokenDown =
+      snapshot.formingClosePrice !== null &&
+      snapshot.formingClosePrice < snapshot.emaFast &&
+      snapshot.formingClosePrice < snapshot.emaSlow;
+
+    const maxRsiBuy = isStrongTvBuy && (snapshot.adx ?? 0) >= 20 ? 85 : 74;
+    const minRsiSell = isStrongTvSell && (snapshot.adx ?? 0) >= 20 ? 10 : 25;
+
+    if (
+      strongTvBuy &&
+      snapshot.macroTrend !== 'BEARISH' &&
+      (snapshot.regime === 'TRENDING_UP' ||
+        ((snapshot.adx ?? 0) >= 16 && (snapshot.lastClosedPrice > snapshot.emaFast || liveBrokenUp))) &&
+      snapshot.formingZone === 'GREEN' &&
+      formingUp &&
+      (snapshot.lastClosedPrice >= snapshot.emaFast * 0.999 || liveBrokenUp) &&
+      formingMovePct < maxSingleCandleMovePct &&
+      snapshot.rsi <= maxRsiBuy &&
+      !heavyLiveBearBlock
+    ) {
+      snapshot.liveSignal = 'BUY';
+      snapshot.signalScore = Math.max(snapshot.signalScore ?? 0, ext?.bias === 'BULLISH' ? 84 : 78);
+      snapshot.decisionNote = `Consensus LONG (${tv.rating5m.replace('_', ' ')} + ${snapshot.macroTimeframe} ${snapshot.macroTrend}${
+        bullFlowConfirmed && ext ? ` + Taker ${ext.takerBuySellRatio}x` : ''
+      } · Score ${snapshot.signalScore}/100).`;
+      return;
+    }
+
+    if (
+      strongTvSell &&
+      snapshot.macroTrend !== 'BULLISH' &&
+      (snapshot.regime === 'TRENDING_DOWN' ||
+        ((snapshot.adx ?? 0) >= 16 && (snapshot.lastClosedPrice < snapshot.emaFast || liveBrokenDown))) &&
+      snapshot.formingZone === 'RED' &&
+      formingDown &&
+      (snapshot.lastClosedPrice <= snapshot.emaFast * 1.001 || liveBrokenDown) &&
+      formingMovePct < maxSingleCandleMovePct &&
+      snapshot.rsi >= minRsiSell &&
+      !heavyLiveBullBlock
+    ) {
+      snapshot.liveSignal = 'SELL';
+      snapshot.signalScore = Math.max(snapshot.signalScore ?? 0, ext?.bias === 'BEARISH' ? 84 : 78);
+      snapshot.decisionNote = `Consensus SHORT (${tv.rating5m.replace('_', ' ')} + ${snapshot.macroTimeframe} ${snapshot.macroTrend}${
+        bearFlowConfirmed && ext ? ` + Taker ${ext.takerBuySellRatio}x` : ''
+      } · Score ${snapshot.signalScore}/100).`;
+    }
+  }
+
+  async refreshIndicatorPreview(): Promise<IndicatorSnapshot | null> {
+    if (this.indicatorSnapshot && Date.now() - Date.parse(this.indicatorSnapshot.evaluatedAt) < 4000) {
+      if (this.livePrice && this.livePrice > 0) {
+        return {
+          ...this.indicatorSnapshot,
+          formingClosePrice: this.livePrice,
+        };
+      }
+      return this.indicatorSnapshot;
+    }
+    try {
+      const snapshot = await this.fetchAndEvaluateSnapshot(this.state.symbol, this.state.timeframe);
+      this.indicatorSnapshot = snapshot;
+      if (!this.state.inPosition) {
+        this.applyAutoRiskProfile(snapshot);
+      }
+    } catch {
+      // Keep last snapshot on transient fetch error
+    }
+    return this.indicatorSnapshot;
+  }
+
+  private applyAutoRiskProfile(snapshot: IndicatorSnapshot): void {
+    this.state.stopLossPercent = snapshot.autoRisk.stopLossPercent;
+    this.state.takeProfitPercent = snapshot.autoRisk.takeProfitPercent;
+    this.state.trailingStopEnabled = true;
+    this.state.trailingActivationPercent = snapshot.autoRisk.trailingActivationPercent;
+    this.state.trailingCallbackPercent = snapshot.autoRisk.trailingCallbackPercent;
+  }
+
+  async startBot(): Promise<StartBotResult> {
+    return this.runExclusive(async () => {
+      this.state.botRunning = true;
+      this.state.autoStrategyEnabled = true;
+      this.state.paused = false;
+      this.state.pauseReason = null;
+      this.state.consecutiveLosses = 0;
+      this.state.cooldownCandlesRemaining = 0;
+      this.lastWatchlistScanAt = 0;
+      this.lastFocusSwitchAt = 0;
+      this.lastClosedAtBySymbol.clear();
+      if (this.postCloseScanTimer) {
+        clearTimeout(this.postCloseScanTimer);
+        this.postCloseScanTimer = null;
+      }
+
+      const activeSymbol = this.state.symbol;
+      const timeframe = this.state.timeframe;
+      let autoPaperNotice = '';
+      if (!this.state.paperDryRun && !binanceClient.hasCredentials(this.state.marketType)) {
+        this.state.paperDryRun = true;
+        autoPaperNotice = ' (No API keys in .env — running Live-Price Paper Dry-Run)';
+        botLogger.warn(
+          'SYSTEM',
+          `No ${this.state.marketType} API keys configured in .env; switched to Paper Dry-Run using live Binance prices.`
+        );
+      }
+
+      let actionSummary = `Autonomous bot started on ${activeSymbol} (${timeframe})${autoPaperNotice}.`;
+      let executedSignal: SignalAction | null = null;
+
+      try {
+        if (this.state.autoRotateCoins) {
+          const picked = await this.tryRotateWatchlist(timeframe, true, true, true);
+          if (picked) {
+            if (this.state.inPosition) {
+              executedSignal =
+                this.state.positionSide === 'SHORT' ? 'SELL' : this.state.positionSide === 'LONG' ? 'BUY' : null;
+              actionSummary = `Bot started! Auto-switched to top coin ${this.state.symbol} and opened ${
+                this.state.positionSide
+              } (Score ${this.indicatorSnapshot?.signalScore ?? 0}/100).`;
+            } else {
+              saveBotState(this.state);
+              actionSummary = `Bot started! Auto-selected best-moving ${this.state.symbol} (${
+                this.indicatorSnapshot?.decisionNote || 'awaiting entry confirmation'
+              })`;
+            }
+          } else {
+            const snapshot = await this.fetchAndEvaluateSnapshot(activeSymbol, timeframe);
+            this.indicatorSnapshot = snapshot;
+            this.state.lastProcessedCandleTime = snapshot.lastCandleCloseTime;
+            this.state.lastZoneColor = snapshot.currentZone;
+            if (!this.state.inPosition) {
+              this.applyAutoRiskProfile(snapshot);
+            }
+            saveBotState(this.state);
+            actionSummary = `Bot started! ${snapshot.decisionNote}`;
+          }
+        } else {
+          const snapshot = await this.fetchAndEvaluateSnapshot(activeSymbol, timeframe);
+          this.indicatorSnapshot = snapshot;
+          this.state.lastProcessedCandleTime = snapshot.lastCandleCloseTime;
+          this.state.lastZoneColor = snapshot.currentZone;
+          if (!this.state.inPosition) {
+            this.applyAutoRiskProfile(snapshot);
+          }
+
+          const initialSignal: SignalAction | null = snapshot.pendingSignal ?? snapshot.liveSignal ?? null;
+
+          if (initialSignal === 'SELL' && this.state.marketType === 'SPOT' && !this.state.inPosition) {
+            saveBotState(this.state);
+            actionSummary = `Bot started (${timeframe} · ${snapshot.regime}). Bearish setup in Spot mode — guarding capital until LONG entry.`;
+          } else if (initialSignal) {
+            const isLiveEntry = !snapshot.pendingSignal && snapshot.formingCloseTime !== null;
+            if (isLiveEntry) {
+              this.lastLiveEntryCandleCloseTime = snapshot.formingCloseTime;
+            }
+            botLogger.info(
+              'SYSTEM',
+              `Autonomous START confirmed ${initialSignal} (Score ${snapshot.signalScore ?? 0}/100): regime=${snapshot.regime}, macro=${snapshot.macroTrend}, ATR=${snapshot.atrPercent}%, ADX=${snapshot.adx ?? 0}, Vol=${snapshot.volumeRatio ?? 1}x`
+            );
+            const result = await this.processSignalLocked(
+              initialSignal,
+              activeSymbol,
+              `${isLiveEntry ? 'AUTO_LIVE_START' : 'AUTO_START'}_${timeframe}`
+            );
+            executedSignal = result.status === 'executed' ? initialSignal : null;
+            actionSummary =
+              result.status === 'executed'
+                ? `Bot started! Opened ${initialSignal === 'BUY' ? 'LONG' : 'SHORT'} (Score ${snapshot.signalScore ?? 0}/100) with auto SL ${this.state.stopLossPercent}% / TP ${this.state.takeProfitPercent}% & 4-tier profit lock.`
+                : `Bot started! ${snapshot.decisionNote}`;
+          } else {
+            saveBotState(this.state);
+            actionSummary = `Bot started! ${snapshot.decisionNote}`;
+          }
+        }
+
+        if (!this.state.inPosition && this.state.newsEventTradingEnabled !== false) {
+          const eventOpened = await this.tryEventSpikeEntry(timeframe, true);
+          if (eventOpened && this.state.inPosition) {
+            executedSignal =
+              this.state.positionSide === 'SHORT' ? 'SELL' : this.state.positionSide === 'LONG' ? 'BUY' : null;
+            actionSummary = `Bot started! News/Event 1m Spike caught ${this.state.positionSide} on ${this.state.symbol} (${this.newsSnapshot?.lastSpike?.note || 'event surge'}).`;
+          }
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to evaluate initial market structure';
+        saveBotState(this.state);
+        botLogger.error('SYSTEM', `Start evaluation error: ${msg}`);
+        actionSummary = `Bot started, awaiting Binance candle sync: ${msg}`;
+      }
+
+      botLogger.info('SYSTEM', actionSummary);
+      this.emitChange();
+      return {
+        actionSummary,
+        executedSignal,
+        state: this.getState(),
+        indicator: this.indicatorSnapshot,
+      };
+    });
+  }
+
+  async stopBot(): Promise<{ closedTrade: TradeRecord | null; state: BotState }> {
+    return this.runExclusive(async () => {
+      this.state.botRunning = false;
+      if (this.postCloseScanTimer) {
+        clearTimeout(this.postCloseScanTimer);
+        this.postCloseScanTimer = null;
+      }
+      let closedTrade: TradeRecord | null = null;
+
+      if (this.state.inPosition) {
+        botLogger.info('SYSTEM', `Operator clicked STOP: closing active ${this.state.positionSide || 'LONG'} ${this.state.symbol} position...`);
+        closedTrade = await this.closeActivePosition('MANUAL');
+      } else {
+        saveBotState(this.state);
+      }
+
+      botLogger.info('SYSTEM', 'Bot stopped by operator.');
+      this.emitChange();
+      return { closedTrade, state: this.getState() };
+    });
+  }
+
+  async togglePause(): Promise<BotState> {
+    return this.runExclusive(async () => {
+      if (this.state.paused) {
+        this.ensureDailyPnlWindow();
+        if ((this.state.dailyRealizedPnlUsdt ?? 0) <= -(this.state.maxDailyLossUsdt ?? 3)) {
+          this.state.dailyRealizedPnlUsdt = 0;
+        }
+        this.state.paused = false;
+        this.state.pauseReason = null;
+        this.state.consecutiveLosses = 0;
+        this.state.cooldownCandlesRemaining = 0;
+        saveBotState(this.state);
+        botLogger.info('STATE', 'Bot resumed by operator (loss counter & cooldown reset)');
+      } else {
+        this.state.paused = true;
+        this.state.pauseReason = 'Paused manually by operator';
+        saveBotState(this.state);
+        botLogger.warn('STATE', 'Bot paused manually by operator (new entries blocked; real-time SL/TP remains active)');
+      }
+      this.emitChange();
+      return this.getState();
+    });
+  }
+
+  async resetBot(): Promise<BotState> {
+    return this.runExclusive(async () => {
+      const prevSymbol = this.state.symbol;
+      const prevTimeframe = this.state.timeframe;
+      const prevMarketType = this.state.marketType;
+      const prevLeverage = this.state.leverage;
+      const prevPaperDryRun = this.state.paperDryRun;
+      const prevQuoteAmount = this.state.quoteAmountUsdt;
+      const prevFeePercent = this.state.feePercentPerSide;
+      const prevAutoRotate = this.state.autoRotateCoins;
+      const prevNewsEventTrading = this.state.newsEventTradingEnabled;
+      const prevWatchlist = this.state.watchlistSymbols ? [...this.state.watchlistSymbols] : undefined;
+      const prevMaxDailyLoss = this.state.maxDailyLossUsdt;
+
+      if (this.state.inPosition) {
+        const execMode = binanceClient.getExecutionMode(this.state.paperDryRun, this.state.marketType);
+        if (execMode !== 'PAPER') {
+          try {
+            await this.closeActivePosition('MANUAL');
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Unable to close exchange position cleanly';
+            botLogger.warn('STATE', `Exchange close during reset reported: ${msg}`);
+          }
+        }
+      }
+
+      this.ensureDailyPnlWindow();
+      const preservedTotalTrades = this.state.totalTrades;
+      const preservedWinningTrades = this.state.winningTrades;
+      const preservedTotalPnlUsdt = this.state.totalPnlUsdt;
+      const preservedTradeHistory = [...this.state.tradeHistory];
+      const preservedDailyLossDate = this.state.dailyLossDate;
+      const preservedDailyRealizedPnlUsdt = this.state.dailyRealizedPnlUsdt;
+      const preservedConsecutiveLosses =
+        this.state.consecutiveLosses >= this.state.maxConsecutiveLosses ? 0 : this.state.consecutiveLosses;
+
+      const fresh = getDefaultBotState();
+      this.state = {
+        ...fresh,
+        botRunning: false,
+        symbol: prevSymbol,
+        timeframe: prevTimeframe,
+        marketType: prevMarketType,
+        leverage: prevLeverage,
+        paperDryRun: prevPaperDryRun,
+        quoteAmountUsdt: prevQuoteAmount,
+        feePercentPerSide: prevFeePercent,
+        maxDailyLossUsdt: prevMaxDailyLoss ?? fresh.maxDailyLossUsdt,
+        dailyLossDate: preservedDailyLossDate ?? fresh.dailyLossDate,
+        dailyRealizedPnlUsdt: preservedDailyRealizedPnlUsdt ?? fresh.dailyRealizedPnlUsdt,
+        consecutiveLosses: preservedConsecutiveLosses,
+        totalTrades: preservedTotalTrades,
+        winningTrades: preservedWinningTrades,
+        totalPnlUsdt: preservedTotalPnlUsdt,
+        tradeHistory: preservedTradeHistory,
+        autoRotateCoins: prevAutoRotate ?? fresh.autoRotateCoins,
+        newsEventTradingEnabled: prevNewsEventTrading ?? fresh.newsEventTradingEnabled,
+        watchlistSymbols: prevWatchlist && prevWatchlist.length > 0 ? prevWatchlist : fresh.watchlistSymbols,
+        lastCheckedPrice: this.livePrice,
+      };
+
+      if (this.indicatorSnapshot) {
+        this.applyAutoRiskProfile(this.indicatorSnapshot);
+      }
+
+      this.lastRiskEvalPrice = null;
+      this.lastLiveEntryCandleCloseTime = null;
+      this.lastWatchlistScanAt = 0;
+      this.lastFocusSwitchAt = 0;
+      this.lastClosedAtBySymbol.clear();
+      if (this.postCloseScanTimer) {
+        clearTimeout(this.postCloseScanTimer);
+        this.postCloseScanTimer = null;
+      }
+      this.tickRiskBusy = false;
+
+      botLogger.clear();
+      saveBotState(this.state);
+      botLogger.info(
+        'STATE',
+        `Bot reset cleanly by operator (${this.state.symbol}; runtime locks & logs cleared, PnL & closed trade ledger preserved)`
+      );
+      this.emitChange();
+      return this.getState();
+    });
+  }
+
+  async evaluateAutoStrategy(): Promise<void> {
+    if (this.isShuttingDown) {
+      return;
+    }
+
+    await this.runExclusive(async () => {
+      if (this.isShuttingDown) {
+        return;
+      }
+
+      const activeSymbol = this.state.symbol;
+      const timeframe = this.state.timeframe;
+
+      try {
+        const snapshot = await this.fetchAndEvaluateSnapshot(activeSymbol, timeframe);
+        this.indicatorSnapshot = snapshot;
+
+        if (!this.state.inPosition) {
+          this.applyAutoRiskProfile(snapshot);
+        }
+
+        if (!this.state.botRunning || !this.state.autoStrategyEnabled || this.state.paused) {
+          this.emitChange();
+          return;
+        }
+
+        if (this.state.lastProcessedCandleTime === snapshot.lastCandleCloseTime) {
+          if (
+            !this.state.inPosition &&
+            this.state.cooldownCandlesRemaining === 0 &&
+            snapshot.liveSignal &&
+            snapshot.formingCloseTime !== null &&
+            this.lastLiveEntryCandleCloseTime !== snapshot.formingCloseTime
+          ) {
+            if (!(snapshot.liveSignal === 'SELL' && this.state.marketType === 'SPOT')) {
+              const res = await this.processSignalLocked(snapshot.liveSignal, activeSymbol, `AUTO_LIVE_${timeframe}`);
+              if (res.status === 'executed') {
+                this.lastLiveEntryCandleCloseTime = snapshot.formingCloseTime;
+                botLogger.info(
+                  'SYSTEM',
+                  `Live Candle Confirmation (${snapshot.liveSignal}): mature ${timeframe} forming candle (${snapshot.formingZone}) aligned with EMA9/EMA20 (ATR ${snapshot.atrPercent}%, RSI ${snapshot.rsi.toFixed(1)}).`
+                );
+                this.emitChange();
+                return;
+              }
+            }
+          }
+          if (!this.state.inPosition) {
+            await this.tryRotateWatchlist(timeframe, false, false, true);
+          }
+          if (!this.state.inPosition && this.state.cooldownCandlesRemaining === 0 && this.state.newsEventTradingEnabled !== false) {
+            await this.tryEventSpikeEntry(timeframe, false);
+          }
+          this.emitChange();
+          return;
+        }
+
+        const isInitialBootstrap = this.state.lastProcessedCandleTime === null;
+        this.state.lastProcessedCandleTime = snapshot.lastCandleCloseTime;
+        this.state.lastZoneColor = snapshot.currentZone;
+
+        if (isInitialBootstrap) {
+          saveBotState(this.state);
+          botLogger.info(
+            'SYSTEM',
+            `Autonomous ${timeframe}+${snapshot.macroTimeframe} synced on ${activeSymbol}: Regime=${snapshot.regime}, ATR=${snapshot.atrPercent}%, Zone=${snapshot.currentZone}`
+          );
+          this.emitChange();
+          return;
+        }
+
+        if (this.state.cooldownCandlesRemaining > 0 && !this.state.inPosition) {
+          this.state.cooldownCandlesRemaining -= 1;
+          saveBotState(this.state);
+          botLogger.info(
+            'SYSTEM',
+            `Post-loss cooldown active (${this.state.cooldownCandlesRemaining} ${timeframe} candles remaining) — protecting capital.`
+          );
+          this.emitChange();
+          return;
+        }
+
+        // Smart exit when holding a position:
+        // 1) Opposite confirmed signal, 2) +0.28%+ net profit lock on adverse turn, or 3) Time-Decay exit if stalled >= 18 candles
+        if (this.state.inPosition) {
+          const side: PositionSide = this.state.positionSide || 'LONG';
+          const currentPrice = this.livePrice ?? snapshot.lastClosedPrice;
+          const grossPct =
+            side === 'SHORT'
+              ? ((this.state.entryPrice - currentPrice) / this.state.entryPrice) * 100
+              : ((currentPrice - this.state.entryPrice) / this.state.entryPrice) * 100;
+          const netPct = grossPct - this.state.feePercentPerSide * 2;
+
+          const oppositeConfirmed =
+            (side === 'LONG' && snapshot.pendingSignal === 'SELL') ||
+            (side === 'SHORT' && snapshot.pendingSignal === 'BUY');
+          const adverseZone =
+            (side === 'LONG' && snapshot.currentZone === 'RED') ||
+            (side === 'SHORT' && snapshot.currentZone === 'GREEN');
+          const adverseProfitLock = netPct > 0.28 && adverseZone;
+
+          const tfMinutes: Record<CandleTimeframe, number> = {
+            '1m': 1,
+            '3m': 3,
+            '5m': 5,
+            '15m': 15,
+            '30m': 30,
+            '1h': 60,
+            '4h': 240,
+          };
+          const candleMs = (tfMinutes[timeframe] ?? 5) * 60_000;
+          const heldMs = this.state.entryTime ? Math.max(0, Date.now() - Date.parse(this.state.entryTime)) : 0;
+          const candlesHeld = heldMs / candleMs;
+          const closedCandles =
+            snapshot.formingCloseTime !== null && snapshot.chartCandles.length > 2
+              ? snapshot.chartCandles.slice(0, -1)
+              : snapshot.chartCandles;
+          const prevClosed = closedCandles.length >= 2 ? closedCandles[closedCandles.length - 2] : null;
+          const lastClosed = closedCandles.length >= 1 ? closedCandles[closedCandles.length - 1] : null;
+
+          const momentumFailExit =
+            candlesHeld >= 2 &&
+            (this.state.profitLockTier ?? 0) === 0 &&
+            netPct <= -0.25 &&
+            prevClosed !== null &&
+            lastClosed !== null &&
+            (side === 'LONG'
+              ? prevClosed.close < prevClosed.open &&
+                lastClosed.close < lastClosed.open &&
+                (lastClosed.close < snapshot.emaFast || netPct <= -0.32)
+              : prevClosed.close > prevClosed.open &&
+                lastClosed.close > lastClosed.open &&
+                (lastClosed.close > snapshot.emaFast || netPct <= -0.32));
+
+          const timeDecayExit =
+            candlesHeld >= 18 &&
+            (this.state.profitLockTier ?? 0) === 0 &&
+            !this.state.trailingArmed &&
+            (adverseZone || netPct <= 0.15);
+
+          if (oppositeConfirmed || adverseProfitLock || momentumFailExit || timeDecayExit) {
+            const exitTag = oppositeConfirmed
+              ? 'opposite high-conviction signal'
+              : adverseProfitLock
+                ? `+${netPct.toFixed(2)}% net profit lock`
+                : momentumFailExit
+                  ? `Momentum Failure Cut-Loss (${netPct.toFixed(2)}% on 2 consecutive adverse candles)`
+                  : `Time-Decay Guard (${Math.floor(candlesHeld)} candles stalled @ ${netPct >= 0 ? '+' : ''}${netPct.toFixed(2)}%)`;
+            botLogger.info('SYSTEM', `Autonomous exit for ${side} (${exitTag})`);
+            await this.closeActivePosition('SIGNAL');
+
+            if (
+              this.state.marketType === 'FUTURES' &&
+              !this.state.paused &&
+              oppositeConfirmed &&
+              snapshot.pendingSignal
+            ) {
+              await this.processSignalLocked(snapshot.pendingSignal, activeSymbol, `AUTO_FLIP_${timeframe}`);
+            }
+            this.emitChange();
+            return;
+          }
+        }
+
+        // Fresh entry when idle: requires full multi-factor confirmation (pendingSignal), else scan watchlist
+        let openedCurrent = false;
+        if (!this.state.inPosition && snapshot.pendingSignal) {
+          if (snapshot.pendingSignal === 'SELL' && this.state.marketType === 'SPOT') {
+            saveBotState(this.state);
+          } else {
+            botLogger.info('SYSTEM', snapshot.decisionNote);
+            const res = await this.processSignalLocked(snapshot.pendingSignal, activeSymbol, `AUTO_QUANT_${timeframe}`);
+            openedCurrent = res.status === 'executed';
+          }
+        }
+        if (!this.state.inPosition && !openedCurrent) {
+          const rotated = await this.tryRotateWatchlist(timeframe, false, false, true);
+          if (!this.state.inPosition && this.state.newsEventTradingEnabled !== false) {
+            await this.tryEventSpikeEntry(timeframe, false);
+          }
+          if (!rotated && !this.state.inPosition) {
+            saveBotState(this.state);
+          }
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Auto-strategy candle check failed';
+        if (this.indicatorSnapshot) {
+          this.indicatorSnapshot = { ...this.indicatorSnapshot, error: msg, evaluatedAt: new Date().toISOString() };
+        }
+        botLogger.error('SYSTEM', `Autonomous strategy error (${activeSymbol} ${timeframe}): ${msg}`);
+      }
+      this.emitChange();
+    });
+  }
+
+  private async tryRotateWatchlist(
+    timeframe: CandleTimeframe,
+    forceScan = false,
+    includeCurrent = false,
+    switchToTopMover = false
+  ): Promise<boolean> {
+    if (
+      !this.state.autoRotateCoins ||
+      this.state.inPosition ||
+      !this.state.botRunning ||
+      this.state.paused
+    ) {
+      return false;
+    }
+
+    if (!forceScan && Date.now() - this.lastWatchlistScanAt < 20_000) {
+      return false;
+    }
+    this.lastWatchlistScanAt = Date.now();
+
+    const orderBudget =
+      this.state.quoteAmountUsdt * (this.state.marketType === 'FUTURES' ? Math.max(1, this.state.leverage) : 1);
+    const pool = includeCurrent
+      ? Array.from(new Set([this.state.symbol, ...(this.state.watchlistSymbols || [])]))
+      : (this.state.watchlistSymbols || []).filter((s) => s !== this.state.symbol);
+
+    const evaluated = await Promise.all(
+      pool.map(async (candidate) => {
+        const filters = await binanceClient.getSymbolFilters(candidate, this.state.marketType).catch(() => null);
+        if (!filters || orderBudget < Number(filters.minNotional) * 0.95) {
+          return null;
+        }
+        const snap = await this.fetchAndEvaluateSnapshot(candidate, timeframe).catch(() => null);
+        if (!snap) {
+          return null;
+        }
+
+        const hist = snap.historicalStats;
+        const ext = snap.externalSignals;
+        const tv = snap.tradingView;
+        const sig = snap.pendingSignal ?? snap.liveSignal ?? null;
+
+        const adxPts = Math.min(20, (snap.adx ?? 0) * 0.65);
+        const volPts = Math.min(18, (snap.volumeRatio ?? 1) * 6);
+        const opportunityScore = this.computeOpportunityScore(snap, candidate);
+
+        if (!sig || (sig === 'SELL' && this.state.marketType === 'SPOT')) {
+          return { candidate, snap, sig: null as SignalAction | null, rankScore: -1, opportunityScore };
+        }
+
+        const side: PositionSide = sig === 'BUY' ? 'LONG' : 'SHORT';
+        const guardBlock = await this.checkEntryGuards(side, candidate, `AUTO_ROTATE_${timeframe}`);
+        if (guardBlock) {
+          return { candidate, snap, sig: null as SignalAction | null, rankScore: -1, opportunityScore };
+        }
+
+        const extBonus = ext
+          ? sig === 'BUY'
+            ? ext.bias === 'BULLISH'
+              ? 6
+              : ext.bias === 'BEARISH'
+                ? -8
+                : 0
+            : ext.bias === 'BEARISH'
+              ? 6
+              : ext.bias === 'BULLISH'
+                ? -8
+                : 0
+          : 0;
+        const tvBonus = tv
+          ? sig === 'BUY'
+            ? tv.rating5m === 'STRONG_BUY'
+              ? 8
+              : tv.rating5m === 'BUY'
+                ? 4
+                : tv.rating5m === 'SELL' || tv.rating5m === 'STRONG_SELL'
+                  ? -6
+                  : 0
+            : tv.rating5m === 'STRONG_SELL'
+              ? 8
+              : tv.rating5m === 'SELL'
+                ? 4
+                : tv.rating5m === 'BUY' || tv.rating5m === 'STRONG_BUY'
+                  ? -6
+                  : 0
+          : 0;
+        const rankScore =
+          (snap.signalScore ?? 65) +
+          extBonus +
+          tvBonus +
+          adxPts * 0.4 +
+          volPts * 0.3 +
+          (hist ? hist.netPnlPct * 12 + (hist.winRate - 50) * 0.3 : 0);
+        return { candidate, snap, sig, rankScore, opportunityScore };
+      })
+    );
+
+    const validItems = evaluated.filter((item): item is NonNullable<typeof item> => item !== null);
+    const bestExecutable = validItems
+      .filter((item): item is typeof item & { sig: SignalAction } => item.sig !== null)
+      .sort((a, b) => b.rankScore - a.rankScore)[0];
+
+    if (bestExecutable) {
+      const { candidate, snap, sig, rankScore } = bestExecutable;
+      const prevSymbol = this.state.symbol;
+      this.state.symbol = candidate;
+      this.state.cooldownCandlesRemaining = 0;
+      this.state.lastProcessedCandleTime = snap.lastCandleCloseTime;
+      this.state.lastZoneColor = snap.currentZone;
+      if (!snap.pendingSignal && snap.formingCloseTime !== null) {
+        this.lastLiveEntryCandleCloseTime = snap.formingCloseTime;
+      }
+      this.indicatorSnapshot = snap;
+      this.livePrice = snap.formingClosePrice ?? snap.lastClosedPrice;
+      this.applyAutoRiskProfile(snap);
+      if (prevSymbol !== candidate) {
+        this.stream.reconfigure(candidate, timeframe);
+      }
+
+      botLogger.info(
+        'SYSTEM',
+        `Watchlist Best-Pick (${prevSymbol} -> ${candidate}): ${sig} Score=${snap.signalScore ?? 0}/100, Rank=${rankScore.toFixed(1)}, Hist=${snap.historicalStats?.winRate ?? 0}% win (${snap.historicalStats?.trades ?? 0} trades), ADX=${snap.adx ?? 0}, Vol=${snap.volumeRatio ?? 1}x.`
+      );
+      await this.processSignalLocked(sig, candidate, `AUTO_ROTATE_${timeframe}`);
+      return true;
+    }
+
+    // No coin has an immediate entry trigger right now — optionally switch focus to the coin with the strongest live movement
+    if (switchToTopMover && validItems.length > 0 && (forceScan || Date.now() - this.lastFocusSwitchAt >= 45_000)) {
+      const topMover = [...validItems].sort((a, b) => b.opportunityScore - a.opportunityScore)[0];
+      const currentEntry = validItems.find((item) => item.candidate === this.state.symbol);
+      const currentOpp =
+        currentEntry?.opportunityScore ??
+        (this.indicatorSnapshot ? this.computeOpportunityScore(this.indicatorSnapshot, this.state.symbol) : 0);
+
+      if (
+        topMover &&
+        topMover.candidate !== this.state.symbol &&
+        (forceScan || topMover.opportunityScore >= currentOpp + 8)
+      ) {
+        const prevSymbol = this.state.symbol;
+        this.state.symbol = topMover.candidate;
+        this.state.cooldownCandlesRemaining = 0;
+        this.state.lastProcessedCandleTime = topMover.snap.lastCandleCloseTime;
+        this.state.lastZoneColor = topMover.snap.currentZone;
+        this.indicatorSnapshot = topMover.snap;
+        this.livePrice = topMover.snap.formingClosePrice ?? topMover.snap.lastClosedPrice;
+        this.applyAutoRiskProfile(topMover.snap);
+        this.stream.reconfigure(topMover.candidate, timeframe);
+        this.lastFocusSwitchAt = Date.now();
+        saveBotState(this.state);
+        botLogger.info(
+          'SYSTEM',
+          `Auto-Switched Focus (${prevSymbol} -> ${topMover.candidate}): strongest live movement (Score ${topMover.snap.signalScore ?? 0}/100 · ADX ${(topMover.snap.adx ?? 0).toFixed(0)} · Vol ${(topMover.snap.volumeRatio ?? 1).toFixed(2)}x · ATR ${topMover.snap.atrPercent}%).`
+        );
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  private computeOpportunityScore(snap: IndicatorSnapshot, symbol: string): number {
+    const hist = snap.historicalStats;
+    const ext = snap.externalSignals;
+    const tv = snap.tradingView;
+    const adxPts = Math.min(20, (snap.adx ?? 0) * 0.65);
+    const volPts = Math.min(18, (snap.volumeRatio ?? 1) * 6);
+    const atrPts = snap.regime === 'LOW_VOLATILITY' ? -25 : Math.min(12, snap.atrPercent * 35);
+    const tvAlignPts = tv ? Math.round(Math.abs(tv.score5m) * 14 + Math.abs(tv.score15m) * 8) : 0;
+    const extPts = ext ? Math.round(Math.abs(ext.consensusScore) * 0.12) : 0;
+    const histPts = hist ? hist.netPnlPct * 10 + (hist.winRate - 50) * 0.25 : 0;
+    const recentClose = this.lastClosedAtBySymbol.get(symbol);
+    const cooldownWaitMs = recentClose ? (recentClose.pnlUsdt < 0 ? 120_000 : 75_000) : 0;
+    const cooldownPenalty = recentClose && Date.now() - recentClose.atMs < cooldownWaitMs ? -12 : 0;
+    return (snap.signalScore ?? 45) + adxPts + volPts + atrPts + tvAlignPts + extPts + histPts + cooldownPenalty;
+  }
+
+  private async tryEventSpikeEntry(timeframe: CandleTimeframe, forceScan = false): Promise<boolean> {
+    if (
+      this.state.newsEventTradingEnabled === false ||
+      this.state.inPosition ||
+      !this.state.botRunning ||
+      this.state.paused ||
+      this.state.cooldownCandlesRemaining > 0
+    ) {
+      return false;
+    }
+
+    if (!forceScan && Date.now() - this.lastEventSpikeScanAt < 12_000) {
+      return false;
+    }
+    this.lastEventSpikeScanAt = Date.now();
+
+    const newsSnap = await newsEventService.getSnapshot().catch(() => null);
+    if (!newsSnap) {
+      return false;
+    }
+    this.newsSnapshot = newsSnap;
+    if (newsSnap.windowMode === 'PRE_EVENT_GUARD') {
+      return false;
+    }
+
+    const orderBudget =
+      this.state.quoteAmountUsdt * (this.state.marketType === 'FUTURES' ? Math.max(1, this.state.leverage) : 1);
+    const pool = this.state.autoRotateCoins
+      ? Array.from(new Set([this.state.symbol, ...(this.state.watchlistSymbols || [])]))
+      : [this.state.symbol];
+
+    const spikeResults = await Promise.all(
+      pool.map(async (candidate) => {
+        const filters = await binanceClient.getSymbolFilters(candidate, this.state.marketType).catch(() => null);
+        if (!filters || orderBudget < Number(filters.minNotional) * 0.95) {
+          return null;
+        }
+        const spike = await newsEventService.evaluateEventSpike(candidate, newsSnap).catch(() => null);
+        if (!spike) return null;
+        return spike;
+      })
+    );
+
+    const validSpikes = spikeResults.filter((s): s is NonNullable<typeof s> => s !== null);
+    const activeSpike = validSpikes.find((s) => s.symbol === this.state.symbol) ?? validSpikes[0] ?? null;
+    if (activeSpike) {
+      this.newsSnapshot = { ...newsSnap, lastSpike: activeSpike };
+    }
+
+    const candidates = validSpikes
+      .filter((s) => s.signal !== null && s.score >= 76 && !(s.signal === 'SELL' && this.state.marketType === 'SPOT'))
+      .sort((a, b) => b.score - a.score);
+
+    for (const pick of candidates) {
+      const side: PositionSide = pick.signal === 'BUY' ? 'LONG' : 'SHORT';
+      const guardBlock = await this.checkEntryGuards(side, pick.symbol, 'AUTO_NEWS_EVENT_1m');
+      if (guardBlock) {
+        continue;
+      }
+
+      const prevSymbol = this.state.symbol;
+      if (prevSymbol !== pick.symbol) {
+        this.state.symbol = pick.symbol;
+        this.stream.reconfigure(pick.symbol, timeframe);
+      }
+
+      const snap = await this.fetchAndEvaluateSnapshot(pick.symbol, timeframe).catch(() => null);
+      if (snap) {
+        this.indicatorSnapshot = snap;
+        this.state.lastProcessedCandleTime = snap.lastCandleCloseTime;
+        this.state.lastZoneColor = snap.currentZone;
+        this.applyAutoRiskProfile(snap);
+        this.livePrice = snap.formingClosePrice ?? snap.lastClosedPrice;
+      }
+
+      this.newsSnapshot = { ...newsSnap, lastSpike: pick };
+      botLogger.info(
+        'ORDER',
+        `[NEWS/EVENT 1m] ${pick.note} (${pick.symbol} · Score ${pick.score}/100 · Window=${newsSnap.windowMode})`
+      );
+      const res = await this.processSignalLocked(pick.signal!, pick.symbol, 'AUTO_NEWS_EVENT_1m');
+      if (res.status === 'executed') {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  private async runPostCloseWatchlistScan(): Promise<void> {
+    if (this.isShuttingDown) {
+      return;
+    }
+    await this.runExclusive(async () => {
+      if (
+        this.isShuttingDown ||
+        !this.state.botRunning ||
+        this.state.inPosition ||
+        this.state.paused ||
+        !this.state.autoStrategyEnabled
+      ) {
+        return;
+      }
+      const timeframe = this.state.timeframe;
+      try {
+        if (this.state.autoRotateCoins) {
+          const rotated = await this.tryRotateWatchlist(timeframe, true, true, true);
+          if (rotated) {
+            this.emitChange();
+            return;
+          }
+        }
+        // Fallback: refresh active symbol snapshot if cooldown cleared
+        const snap = await this.fetchAndEvaluateSnapshot(this.state.symbol, timeframe);
+        this.indicatorSnapshot = snap;
+        this.applyAutoRiskProfile(snap);
+        const sig = snap.pendingSignal ?? snap.liveSignal ?? null;
+        if (sig && !(sig === 'SELL' && this.state.marketType === 'SPOT')) {
+          await this.processSignalLocked(sig, this.state.symbol, `AUTO_POST_CLOSE_${timeframe}`);
+        } else if (this.state.newsEventTradingEnabled !== false && (await this.tryEventSpikeEntry(timeframe, true))) {
+          this.emitChange();
+          return;
+        } else {
+          saveBotState(this.state);
+          botLogger.info(
+            'SYSTEM',
+            `Post-trade scan ready on ${this.state.symbol}: ${snap.decisionNote}`
+          );
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Post-close watchlist scan error';
+        botLogger.warn('SYSTEM', `Post-trade scan warning: ${msg}`);
+      }
+      this.emitChange();
+    });
+  }
+
+  async handleWebhook(payload: WebhookPayload): Promise<WebhookResult> {
+    const rawAction = typeof payload.action === 'string' ? payload.action.trim().toUpperCase() : '';
+    if (rawAction !== 'BUY' && rawAction !== 'SELL') {
+      throw new Error(`Invalid action "${payload.action}". Expected "BUY" or "SELL".`);
+    }
+    const action: SignalAction = rawAction;
+
+    const requestedSymbol =
+      typeof payload.symbol === 'string' && payload.symbol.trim().length > 0
+        ? payload.symbol.trim().toUpperCase()
+        : this.state.symbol;
+
+    if (!/^[A-Z0-9]{4,20}$/.test(requestedSymbol)) {
+      throw new Error(`Invalid symbol "${requestedSymbol}". Expected uppercase pair like BTCUSDT.`);
+    }
+
+    return this.runExclusive(async () => {
+      const res = await this.processSignalLocked(action, requestedSymbol, 'WEBHOOK');
+      this.emitChange();
+      return res;
+    });
+  }
+
+  private async processSignalLocked(
+    action: SignalAction,
+    requestedSymbol: string,
+    sourceLabel: string
+  ): Promise<WebhookResult> {
+    const nowIso = new Date().toISOString();
+    this.state.lastSignalAt = nowIso;
+
+    if (this.state.marketType === 'SPOT') {
+      if (action === 'BUY') {
+        if (this.state.paused) {
+          const reason = 'BOT_PAUSED';
+          this.state.lastSignalSummary = `Ignored ${sourceLabel} BUY ${requestedSymbol} (${reason})`;
+          saveBotState(this.state);
+          botLogger.warn(
+            'WEBHOOK',
+            `[${sourceLabel}] BUY ${requestedSymbol} ignored: bot is paused (${this.state.pauseReason || 'consecutive loss limit'})`
+          );
+          return { status: 'ignored', reason, action, symbol: requestedSymbol, state: this.getState() };
+        }
+
+        if (this.state.inPosition) {
+          const reason = 'ALREADY_IN_POSITION';
+          this.state.lastSignalSummary = `Ignored duplicate ${sourceLabel} BUY ${requestedSymbol} (holding ${this.state.symbol})`;
+          saveBotState(this.state);
+          return { status: 'ignored', reason, action, symbol: requestedSymbol, state: this.getState() };
+        }
+
+        return this.openPositionLocked('LONG', requestedSymbol, sourceLabel, nowIso);
+      }
+
+      if (!this.state.inPosition) {
+        const reason = 'NOT_IN_POSITION';
+        this.state.lastSignalSummary = `Ignored ${sourceLabel} SELL ${requestedSymbol} (position already closed / idle)`;
+        saveBotState(this.state);
+        return { status: 'ignored', reason, action, symbol: requestedSymbol, state: this.getState() };
+      }
+
+      if (requestedSymbol !== this.state.symbol) {
+        const reason = 'SYMBOL_MISMATCH';
+        this.state.lastSignalSummary = `Ignored ${sourceLabel} SELL ${requestedSymbol} (open position is ${this.state.symbol})`;
+        saveBotState(this.state);
+        return { status: 'ignored', reason, action, symbol: requestedSymbol, state: this.getState() };
+      }
+
+      const trade = await this.closeActivePosition('SIGNAL');
+      return { status: 'executed', action, symbol: requestedSymbol, trade, state: this.getState() };
+    }
+
+    const desiredSide: PositionSide = action === 'BUY' ? 'LONG' : 'SHORT';
+
+    if (this.state.inPosition && this.state.positionSide === desiredSide) {
+      const reason = `ALREADY_IN_${desiredSide}`;
+      this.state.lastSignalSummary = `Ignored duplicate ${sourceLabel} ${action} ${requestedSymbol} (already ${desiredSide})`;
+      saveBotState(this.state);
+      return { status: 'ignored', reason, action, symbol: requestedSymbol, state: this.getState() };
+    }
+
+    let closedTrade: TradeRecord | undefined;
+    if (this.state.inPosition && this.state.positionSide !== desiredSide) {
+      if (requestedSymbol !== this.state.symbol) {
+        const reason = 'SYMBOL_MISMATCH';
+        this.state.lastSignalSummary = `Ignored ${sourceLabel} ${action} ${requestedSymbol} (open position is ${this.state.symbol})`;
+        saveBotState(this.state);
+        return { status: 'ignored', reason, action, symbol: requestedSymbol, state: this.getState() };
+      }
+      closedTrade = await this.closeActivePosition('SIGNAL');
+    }
+
+    if (this.state.paused) {
+      const reason = 'BOT_PAUSED';
+      this.state.lastSignalSummary = `Closed opposite & paused (${reason}); skipped opening ${desiredSide} ${requestedSymbol}`;
+      saveBotState(this.state);
+      return {
+        status: closedTrade ? 'executed' : 'ignored',
+        reason,
+        action,
+        symbol: requestedSymbol,
+        trade: closedTrade,
+        state: this.getState(),
+      };
+    }
+
+    const opened = await this.openPositionLocked(desiredSide, requestedSymbol, sourceLabel, nowIso);
+    return {
+      ...opened,
+      trade: closedTrade,
+    };
+  }
+
+  private async checkEntryGuards(
+    side: PositionSide,
+    requestedSymbol: string,
+    sourceLabel: string
+  ): Promise<string | null> {
+    this.ensureDailyPnlWindow();
+    const maxDaily = this.state.maxDailyLossUsdt ?? 3;
+    const dailyPnl = this.state.dailyRealizedPnlUsdt ?? 0;
+    if (maxDaily > 0 && dailyPnl <= -maxDaily) {
+      this.state.paused = true;
+      this.state.pauseReason = `Daily max loss limit reached (${dailyPnl.toFixed(2)} / -${maxDaily.toFixed(2)} USDT today)`;
+      saveBotState(this.state);
+      return this.state.pauseReason;
+    }
+
+    if (sourceLabel === 'WEBHOOK') {
+      return null;
+    }
+
+    const recentClose = this.lastClosedAtBySymbol.get(requestedSymbol);
+    if (recentClose && recentClose.side === side) {
+      const waitMs = recentClose.pnlUsdt < 0 ? 120_000 : 75_000;
+      const elapsed = Date.now() - recentClose.atMs;
+      if (elapsed < waitMs) {
+        const secsLeft = Math.ceil((waitMs - elapsed) / 1000);
+        return `Re-entry Guard held ${side} ${requestedSymbol}: cooling ${secsLeft}s after recent exit to prevent chop`;
+      }
+    }
+
+    const spread = await binanceClient.getBookSpread(requestedSymbol, this.state.marketType);
+    if (spread && spread.spreadPct > 0.14) {
+      return `Spread Guard blocked ${side} ${requestedSymbol}: wide Bid/Ask spread ${spread.spreadPct.toFixed(3)}% (> 0.14%)`;
+    }
+
+    if (requestedSymbol !== 'BTCUSDT') {
+      const btc = await binanceClient.getBtcCrashGuardStatus();
+      if (side === 'LONG' && btc.crashLongBlocked) {
+        return `BTC Crash Guard blocked LONG ${requestedSymbol}: BTCUSDT dropped ${btc.change1Pct}% (5m) / ${btc.change3Pct}% (15m)`;
+      }
+      if (side === 'SHORT' && btc.surgeShortBlocked) {
+        return `BTC Surge Guard blocked SHORT ${requestedSymbol}: BTCUSDT surged +${btc.change1Pct}% (5m) / +${btc.change3Pct}% (15m)`;
+      }
+    }
+
+    const ext = await binanceClient.getExternalMarketSignals(requestedSymbol).catch(() => null);
+    if (ext) {
+      if (
+        side === 'LONG' &&
+        ((ext.bias === 'BEARISH' && ext.consensusScore <= -25 && ext.takerBuySellRatio < 0.9) ||
+          ext.takerBuySellRatio <= 0.78)
+      ) {
+        return `Market Flow Guard blocked LONG ${requestedSymbol}: heavy sell flow (Taker ${ext.takerBuySellRatio}x, Score ${ext.consensusScore})`;
+      }
+      if (
+        side === 'SHORT' &&
+        ((ext.bias === 'BULLISH' && ext.consensusScore >= 25 && ext.takerBuySellRatio > 1.12) ||
+          ext.takerBuySellRatio >= 1.25)
+      ) {
+        return `Market Flow Guard blocked SHORT ${requestedSymbol}: heavy buy flow (Taker ${ext.takerBuySellRatio}x, Score +${ext.consensusScore})`;
+      }
+    }
+
+    const tv = await tradingViewClient.getSignals(requestedSymbol, this.state.marketType).catch(() => null);
+    if (tv) {
+      if (side === 'LONG' && tv.score5m <= -0.15 && tv.score15m <= -0.1) {
+        return `TradingView Guard blocked LONG ${requestedSymbol}: TV 5m ${tv.rating5m} (${tv.score5m}) & 15m ${tv.rating15m}`;
+      }
+      if (side === 'SHORT' && tv.score5m >= 0.15 && tv.score15m >= 0.1) {
+        return `TradingView Guard blocked SHORT ${requestedSymbol}: TV 5m ${tv.rating5m} (+${tv.score5m}) & 15m ${tv.rating15m}`;
+      }
+    }
+
+    if (this.state.newsEventTradingEnabled !== false) {
+      const newsSnap = await newsEventService.getSnapshot().catch(() => null);
+      if (newsSnap) {
+        this.newsSnapshot = { ...newsSnap, lastSpike: this.newsSnapshot?.lastSpike ?? newsSnap.lastSpike };
+        const newsGuardReason = newsEventService.getCoinNewsGuard(newsSnap, requestedSymbol, side);
+        if (newsGuardReason) {
+          return newsGuardReason;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  private async openPositionLocked(
+    side: PositionSide,
+    requestedSymbol: string,
+    sourceLabel: string,
+    nowIso: string
+  ): Promise<WebhookResult> {
+    const orderSide: SignalAction = side === 'LONG' ? 'BUY' : 'SELL';
+    const guardReason = await this.checkEntryGuards(side, requestedSymbol, sourceLabel);
+    if (guardReason) {
+      this.state.lastSignalSummary = guardReason;
+      saveBotState(this.state);
+      botLogger.warn('STATE', guardReason);
+      return { status: 'ignored', reason: 'RISK_GUARD_BLOCKED', action: orderSide, symbol: requestedSymbol, state: this.getState() };
+    }
+
+    const modeLabel = binanceClient.getExecutionMode(this.state.paperDryRun, this.state.marketType);
+
+    if (this.indicatorSnapshot) {
+      this.applyAutoRiskProfile(this.indicatorSnapshot);
+    }
+
+    botLogger.info(
+      'ORDER',
+      `[${sourceLabel}] Opening ${this.state.marketType} ${side} (${orderSide}) ${requestedSymbol} for ${this.state.quoteAmountUsdt} USDT (${this.state.leverage}x, ${modeLabel}) [Auto SL=${this.state.stopLossPercent}%, TP=${this.state.takeProfitPercent}%, Trail=${this.state.trailingActivationPercent}%/${this.state.trailingCallbackPercent}%]`
+    );
+
+    const order =
+      this.state.marketType === 'FUTURES'
+        ? await binanceClient.placeFuturesOpenOrder(
+            requestedSymbol,
+            orderSide,
+            this.state.quoteAmountUsdt,
+            this.state.leverage,
+            this.state.paperDryRun
+          )
+        : await binanceClient.placeMarketBuy(requestedSymbol, this.state.quoteAmountUsdt, this.state.paperDryRun);
+    binanceClient.invalidateWalletCache();
+
+    let exchangeStopOrderId: string | null = null;
+    let exchangeStopPrice: number | null = null;
+    if (this.state.marketType === 'FUTURES' && !this.state.paperDryRun) {
+      const emergencySlPrice =
+        side === 'SHORT'
+          ? order.avgPrice * (1 + this.state.stopLossPercent / 100)
+          : order.avgPrice * (1 - this.state.stopLossPercent / 100);
+      const stopCloseSide: SignalAction = side === 'LONG' ? 'SELL' : 'BUY';
+      try {
+        const stopRes = await binanceClient.placeFuturesStopLossOrder(
+          requestedSymbol,
+          stopCloseSide,
+          emergencySlPrice,
+          this.state.paperDryRun
+        );
+        if (stopRes) {
+          exchangeStopOrderId = stopRes.orderId;
+          exchangeStopPrice = stopRes.stopPrice;
+          botLogger.info(
+            'STOPLOSS',
+            `Binance Exchange STOP_MARKET protection active #${stopRes.orderId} (${requestedSymbol} ${stopCloseSide} @ $${stopRes.stopPrice})`
+          );
+        }
+      } catch (slErr) {
+        const slMsg = slErr instanceof Error ? slErr.message : 'Unable to place exchange STOP_MARKET';
+        botLogger.warn('STOPLOSS', `Exchange STOP_MARKET skipped (${slMsg}); 0ms server-side SL remains active.`);
+      }
+    }
+
+    this.state.inPosition = true;
+    this.state.positionSide = side;
+    this.state.symbol = requestedSymbol;
+    this.state.heldQty = order.sellableQty;
+    this.state.entryPrice = order.avgPrice;
+    this.state.entryQuoteUsdt = order.cummulativeQuoteQty;
+    this.state.entryOrderId = order.orderId;
+    this.state.entryTime = new Date(order.transactTime).toISOString();
+    this.state.highestPrice = order.avgPrice;
+    this.state.lowestPrice = order.avgPrice;
+    this.state.trailingArmed = false;
+    this.state.profitLockTier = 0;
+    this.state.exchangeStopOrderId = exchangeStopOrderId;
+    this.state.exchangeStopPrice = exchangeStopPrice;
+    this.state.lastCheckedPrice = order.avgPrice;
+    this.state.lastStopLossCheckAt = nowIso;
+    this.livePrice = order.avgPrice;
+    this.state.lastSignalSummary = `${sourceLabel} OPEN ${side} ${requestedSymbol} @ ${order.avgPrice.toFixed(4)} (qty ${order.sellableQty})`;
+
+    saveBotState(this.state);
+    botLogger.info(
+      'ORDER',
+      `${side} filled [${order.mode} ${this.state.marketType}] orderId=${order.orderId} symbol=${requestedSymbol} qty=${order.sellableQty} entryPrice=${order.avgPrice.toFixed(4)} notional=${order.cummulativeQuoteQty.toFixed(2)} USDT`
+    );
+
+    return { status: 'executed', action: orderSide, symbol: requestedSymbol, state: this.getState() };
+  }
+
+  private async evaluateRiskAtPrice(livePrice: number): Promise<void> {
+    if (!this.state.inPosition || this.isShuttingDown) {
+      return;
+    }
+
+    await this.runExclusive(async () => {
+      if (!this.state.inPosition || this.isShuttingDown) {
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      this.state.lastCheckedPrice = livePrice;
+      this.state.lastStopLossCheckAt = nowIso;
+
+      const side: PositionSide = this.state.positionSide || 'LONG';
+      const prevHighest = this.state.highestPrice ?? this.state.entryPrice;
+      const prevLowest = this.state.lowestPrice ?? this.state.entryPrice;
+      const highestPrice = Math.max(prevHighest, livePrice);
+      const lowestPrice = Math.min(prevLowest, livePrice);
+      this.state.highestPrice = highestPrice;
+      this.state.lowestPrice = lowestPrice;
+
+      const stopTriggerPrice =
+        side === 'SHORT'
+          ? this.state.entryPrice * (1 + this.state.stopLossPercent / 100)
+          : this.state.entryPrice * (1 - this.state.stopLossPercent / 100);
+
+      const slTriggered = side === 'SHORT' ? livePrice >= stopTriggerPrice : livePrice <= stopTriggerPrice;
+      if (slTriggered) {
+        botLogger.warn(
+          'STOPLOSS',
+          `Stop-Loss triggered for ${side} ${this.state.symbol}! Live=${livePrice.toFixed(4)} crossed Trigger=${stopTriggerPrice.toFixed(4)} (-${this.state.stopLossPercent}%)`
+        );
+        await this.closeActivePosition('STOP_LOSS');
+        this.emitChange();
+        return;
+      }
+
+      if (this.state.takeProfitPercent > 0) {
+        const tpTargetPrice =
+          side === 'SHORT'
+            ? this.state.entryPrice * (1 - this.state.takeProfitPercent / 100)
+            : this.state.entryPrice * (1 + this.state.takeProfitPercent / 100);
+        const tpTriggered = side === 'SHORT' ? livePrice <= tpTargetPrice : livePrice >= tpTargetPrice;
+        if (tpTriggered) {
+          botLogger.info(
+            'TAKEPROFIT',
+            `Take-Profit target hit for ${side} ${this.state.symbol}! Live=${livePrice.toFixed(4)} reached Target=${tpTargetPrice.toFixed(4)} (+${this.state.takeProfitPercent}%)`
+          );
+          await this.closeActivePosition('TAKE_PROFIT');
+          this.emitChange();
+          return;
+        }
+      }
+
+      if (this.state.trailingStopEnabled && this.state.entryPrice > 0) {
+        const peakPrice = side === 'SHORT' ? lowestPrice : highestPrice;
+        const prevTier = this.state.profitLockTier ?? (this.state.trailingArmed ? 1 : 0);
+        const lock = computeProfitLock({
+          side,
+          entryPrice: this.state.entryPrice,
+          peakPrice,
+          currentTier: prevTier,
+          stopLossPercent: this.state.stopLossPercent,
+          trailingActivationPercent: this.state.trailingActivationPercent,
+          trailingCallbackPercent: this.state.trailingCallbackPercent,
+          feePercentPerSide: this.state.feePercentPerSide,
+        });
+
+        if (lock.tier > prevTier) {
+          this.state.profitLockTier = lock.tier;
+          this.state.trailingArmed = true;
+          saveBotState(this.state);
+          const lockedStr = lock.lockedGainPct !== null ? `+${lock.lockedGainPct.toFixed(2)}%` : 'fee-safe';
+          const priceStr = lock.lockPrice !== null ? lock.lockPrice.toFixed(4) : '—';
+          botLogger.info(
+            'TAKEPROFIT',
+            `Profit Lock ${lock.tier}/4 armed for ${side} ${this.state.symbol} (+${lock.peakGainPct.toFixed(2)}% peak -> floor ${lockedStr} @ ${priceStr})`
+          );
+          this.emitChange();
+        }
+
+        if (lock.tier >= 1 && lock.lockPrice !== null) {
+          const lockTriggered = side === 'SHORT' ? livePrice >= lock.lockPrice : livePrice <= lock.lockPrice;
+          if (lockTriggered) {
+            const lockedStr = lock.lockedGainPct !== null ? `+${lock.lockedGainPct.toFixed(2)}%` : 'profit';
+            botLogger.info(
+              'TAKEPROFIT',
+              `Profit Lock ${lock.tier}/4 triggered for ${side} ${this.state.symbol}! Live=${livePrice.toFixed(4)} secured ${lockedStr} (Peak +${lock.peakGainPct.toFixed(2)}%)`
+            );
+            await this.closeActivePosition('TRAILING_STOP');
+            this.emitChange();
+            return;
+          }
+        }
+      }
+    });
+  }
+
+  async checkStopLoss(): Promise<void> {
+    if (!this.state.inPosition || this.isShuttingDown) {
+      return;
+    }
+    try {
+      // Reconcile exchange-side STOP_MARKET order every 15s in case Binance executed SL while offline
+      if (
+        this.state.marketType === 'FUTURES' &&
+        !this.state.paperDryRun &&
+        this.state.exchangeStopOrderId &&
+        Date.now() - this.lastExchangeSlCheckAt >= 15_000
+      ) {
+        this.lastExchangeSlCheckAt = Date.now();
+        const slStatus = await binanceClient
+          .getFuturesOrderStatus(this.state.symbol, this.state.exchangeStopOrderId)
+          .catch(() => null);
+        if (slStatus && slStatus.status === 'FILLED') {
+          await this.runExclusive(async () => {
+            if (this.state.inPosition) {
+              botLogger.warn(
+                'STOPLOSS',
+                `Exchange STOP_MARKET #${this.state.exchangeStopOrderId} filled on Binance @ $${slStatus.avgPrice.toFixed(4)}; syncing state.`
+              );
+              await this.closeActivePosition('STOP_LOSS');
+              this.emitChange();
+            }
+          });
+          return;
+        }
+      }
+
+      const livePrice = this.stream.isConnected() && this.livePrice
+        ? this.livePrice
+        : await binanceClient.getTickerPrice(this.state.symbol);
+      this.livePrice = livePrice;
+      await this.evaluateRiskAtPrice(livePrice);
+      saveBotState(this.state);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unknown risk/profit monitor error';
+      botLogger.error('STOPLOSS', `Price check failed for ${this.state.symbol}: ${msg}`);
+    }
+  }
+
+  async manualClosePosition(): Promise<TradeRecord> {
+    return this.runExclusive(async () => {
+      if (!this.state.inPosition) {
+        throw new Error('No active open position to close.');
+      }
+      const trade = await this.closeActivePosition('MANUAL');
+      this.emitChange();
+      return trade;
+    });
+  }
+
+  private async closeActivePosition(exitReason: ExitReason): Promise<TradeRecord> {
+    const activeSymbol = this.state.symbol;
+    const activeSide: PositionSide = this.state.positionSide || 'LONG';
+    const heldQty = this.state.heldQty;
+    const entryPrice = this.state.entryPrice;
+    const entryQuoteUsdt = this.state.entryQuoteUsdt;
+    const buyOrderId = this.state.entryOrderId || 'UNKNOWN';
+    const openedAt = this.state.entryTime || new Date().toISOString();
+    const exchangeSlOrderId = this.state.exchangeStopOrderId;
+
+    const closeSide: SignalAction = activeSide === 'LONG' ? 'SELL' : 'BUY';
+
+    let closeOrder: Awaited<ReturnType<typeof binanceClient.placeFuturesCloseOrder>> | null = null;
+    let resolvedExitReason: ExitReason = exitReason;
+
+    // Check if Binance exchange-side STOP_MARKET already filled before sending duplicate market close
+    if (this.state.marketType === 'FUTURES' && !this.state.paperDryRun && exchangeSlOrderId) {
+      const slStatus = await binanceClient
+        .getFuturesOrderStatus(activeSymbol, exchangeSlOrderId)
+        .catch(() => null);
+      if (slStatus && slStatus.status === 'FILLED' && slStatus.executedQty > 0) {
+        resolvedExitReason = 'STOP_LOSS';
+        closeOrder = {
+          orderId: exchangeSlOrderId,
+          symbol: activeSymbol,
+          side: closeSide,
+          executedQty: slStatus.executedQty,
+          sellableQty: slStatus.executedQty,
+          cummulativeQuoteQty:
+            slStatus.cumQuote > 0 ? slStatus.cumQuote : Number((slStatus.executedQty * slStatus.avgPrice).toFixed(4)),
+          avgPrice: slStatus.avgPrice,
+          mode: binanceClient.getExecutionMode(false, 'FUTURES'),
+          transactTime: slStatus.updateTime,
+        };
+      }
+    }
+
+    if (!closeOrder) {
+      closeOrder =
+        this.state.marketType === 'FUTURES'
+          ? await binanceClient.placeFuturesCloseOrder(activeSymbol, closeSide, heldQty, this.state.paperDryRun)
+          : await binanceClient.placeMarketSell(activeSymbol, heldQty, this.state.paperDryRun);
+
+      // Cancel orphan exchange STOP_MARKET protection order cleanly after closing
+      if (this.state.marketType === 'FUTURES' && !this.state.paperDryRun && exchangeSlOrderId) {
+        await binanceClient.cancelFuturesOrder(activeSymbol, exchangeSlOrderId).catch(() => undefined);
+      }
+    }
+    binanceClient.invalidateWalletCache();
+
+    const quoteOutUsdt = closeOrder.cummulativeQuoteQty;
+    const grossPnlUsdt =
+      activeSide === 'SHORT'
+        ? Number((entryQuoteUsdt - quoteOutUsdt).toFixed(4))
+        : Number((quoteOutUsdt - entryQuoteUsdt).toFixed(4));
+    const feeRate = Math.max(0, this.state.feePercentPerSide) / 100;
+    const feeUsdt = Number(((entryQuoteUsdt + quoteOutUsdt) * feeRate).toFixed(4));
+    const pnlUsdt = Number((grossPnlUsdt - feeUsdt).toFixed(4));
+    const marginBase = this.state.marketType === 'FUTURES' ? entryQuoteUsdt / Math.max(1, this.state.leverage) : entryQuoteUsdt;
+    const pnlPercent = marginBase > 0 ? Number(((pnlUsdt / marginBase) * 100).toFixed(2)) : 0;
+
+    this.lastClosedAtBySymbol.set(activeSymbol, {
+      atMs: Date.now(),
+      side: activeSide,
+      pnlUsdt,
+    });
+    this.lastWatchlistScanAt = 0;
+
+    if (pnlUsdt < 0) {
+      this.state.consecutiveLosses += 1;
+      this.state.cooldownCandlesRemaining = this.state.autoRotateCoins ? 0 : 1;
+    } else {
+      this.state.consecutiveLosses = 0;
+      this.state.cooldownCandlesRemaining = 0;
+    }
+
+    this.ensureDailyPnlWindow();
+    this.state.dailyRealizedPnlUsdt = Number(((this.state.dailyRealizedPnlUsdt ?? 0) + pnlUsdt).toFixed(4));
+    const maxDailyLoss = this.state.maxDailyLossUsdt ?? 3;
+
+    if (this.state.consecutiveLosses >= this.state.maxConsecutiveLosses) {
+      this.state.paused = true;
+      this.state.pauseReason = `Auto-paused after ${this.state.consecutiveLosses} consecutive losing trades (limit: ${this.state.maxConsecutiveLosses})`;
+      botLogger.warn('STATE', this.state.pauseReason);
+    } else if (maxDailyLoss > 0 && this.state.dailyRealizedPnlUsdt <= -maxDailyLoss) {
+      this.state.paused = true;
+      this.state.pauseReason = `Daily max loss limit reached (${this.state.dailyRealizedPnlUsdt.toFixed(2)} / -${maxDailyLoss.toFixed(2)} USDT today)`;
+      botLogger.warn('STATE', this.state.pauseReason);
+    }
+
+    const trade: TradeRecord = {
+      id: crypto.randomUUID(),
+      symbol: activeSymbol,
+      marketType: this.state.marketType,
+      positionSide: activeSide,
+      leverage: this.state.marketType === 'FUTURES' ? this.state.leverage : 1,
+      entryPrice,
+      exitPrice: closeOrder.avgPrice,
+      qty: closeOrder.executedQty,
+      quoteInUsdt: entryQuoteUsdt,
+      quoteOutUsdt,
+      grossPnlUsdt,
+      feeUsdt,
+      pnlUsdt,
+      pnlPercent,
+      exitReason: resolvedExitReason,
+      buyOrderId,
+      sellOrderId: closeOrder.orderId,
+      mode: closeOrder.mode,
+      openedAt,
+      closedAt: new Date(closeOrder.transactTime).toISOString(),
+    };
+
+    this.state.inPosition = false;
+    this.state.positionSide = null;
+    this.state.heldQty = 0;
+    this.state.entryPrice = 0;
+    this.state.entryQuoteUsdt = 0;
+    this.state.entryOrderId = null;
+    this.state.entryTime = null;
+    this.state.highestPrice = null;
+    this.state.lowestPrice = null;
+    this.state.trailingArmed = false;
+    this.state.profitLockTier = 0;
+    this.state.exchangeStopOrderId = null;
+    this.state.exchangeStopPrice = null;
+    this.state.lastCheckedPrice = closeOrder.avgPrice;
+    this.state.lastStopLossCheckAt = trade.closedAt;
+    this.state.totalTrades += 1;
+    if (pnlUsdt >= 0) {
+      this.state.winningTrades += 1;
+    }
+    this.state.totalPnlUsdt = Number((this.state.totalPnlUsdt + pnlUsdt).toFixed(4));
+    this.state.lastSignalSummary = `${resolvedExitReason} CLOSE ${activeSide} ${activeSymbol} @ ${closeOrder.avgPrice.toFixed(4)} (${pnlUsdt >= 0 ? '+' : ''}${pnlUsdt.toFixed(2)} USDT net)`;
+    this.state.tradeHistory.unshift(trade);
+    if (this.state.tradeHistory.length > 100) {
+      this.state.tradeHistory.length = 100;
+    }
+
+    saveBotState(this.state);
+    botLogger.info(
+      'ORDER',
+      `${activeSide} closed [${resolvedExitReason}] orderId=${closeOrder.orderId} symbol=${activeSymbol} exitPrice=${closeOrder.avgPrice.toFixed(4)} netPnl=${pnlUsdt >= 0 ? '+' : ''}${pnlUsdt.toFixed(2)} USDT (daily=${this.state.dailyRealizedPnlUsdt >= 0 ? '+' : ''}${this.state.dailyRealizedPnlUsdt.toFixed(2)}, fee=${feeUsdt.toFixed(4)}, ${pnlPercent}%) consecutiveLosses=${this.state.consecutiveLosses}`
+    );
+
+    if (
+      resolvedExitReason !== 'MANUAL' &&
+      this.state.botRunning &&
+      !this.state.paused &&
+      this.state.autoStrategyEnabled &&
+      !this.isShuttingDown
+    ) {
+      if (this.postCloseScanTimer) {
+        clearTimeout(this.postCloseScanTimer);
+      }
+      this.postCloseScanTimer = setTimeout(() => {
+        this.postCloseScanTimer = null;
+        void this.runPostCloseWatchlistScan();
+      }, 1500);
+    }
+
+    return trade;
+  }
+
+  async resumeBot(resetLossCounter = true): Promise<BotState> {
+    return this.runExclusive(async () => {
+      this.ensureDailyPnlWindow();
+      if (resetLossCounter && (this.state.dailyRealizedPnlUsdt ?? 0) <= -(this.state.maxDailyLossUsdt ?? 3)) {
+        this.state.dailyRealizedPnlUsdt = 0;
+      }
+      this.state.paused = false;
+      this.state.pauseReason = null;
+      this.state.cooldownCandlesRemaining = 0;
+      if (resetLossCounter) {
+        this.state.consecutiveLosses = 0;
+      }
+      saveBotState(this.state);
+      botLogger.info('STATE', `Bot resumed by operator (resetLossCounter=${resetLossCounter})`);
+      this.emitChange();
+      return this.getState();
+    });
+  }
+
+  async updateConfig(patch: ConfigUpdatePayload): Promise<BotState> {
+    return this.runExclusive(async () => {
+      let strategyChanged = false;
+
+      if (patch.symbol !== undefined) {
+        const cleanSymbol = patch.symbol.trim().toUpperCase();
+        if (!/^[A-Z0-9]{4,20}$/.test(cleanSymbol)) {
+          throw new Error('Symbol must be 4-20 uppercase alphanumeric characters (e.g., SOLUSDT).');
+        }
+        if (this.state.inPosition && cleanSymbol !== this.state.symbol) {
+          throw new Error(`Cannot change symbol while holding an open ${this.state.symbol} position.`);
+        }
+        if (cleanSymbol !== this.state.symbol) {
+          await binanceClient.getSymbolFilters(cleanSymbol, this.state.marketType);
+          this.state.symbol = cleanSymbol;
+          this.state.lastProcessedCandleTime = null;
+          this.lastLiveEntryCandleCloseTime = null;
+          this.indicatorSnapshot = null;
+          this.livePrice = null;
+          strategyChanged = true;
+        }
+      }
+
+      if (patch.timeframe !== undefined) {
+        const tf = patch.timeframe.trim() as CandleTimeframe;
+        if (!ALLOWED_TIMEFRAMES.has(tf)) {
+          throw new Error('Timeframe must be one of 1m, 3m, 5m, 15m, 30m, 1h, 4h.');
+        }
+        if (tf !== this.state.timeframe) {
+          this.state.timeframe = tf;
+          this.state.lastProcessedCandleTime = null;
+          this.lastLiveEntryCandleCloseTime = null;
+          this.indicatorSnapshot = null;
+          strategyChanged = true;
+        }
+      }
+
+      if (patch.marketType !== undefined && patch.marketType !== this.state.marketType) {
+        if (this.state.inPosition) {
+          throw new Error(`Cannot switch market type while holding an open ${this.state.symbol} position.`);
+        }
+        if (patch.marketType === 'SPOT' || patch.marketType === 'FUTURES') {
+          this.state.marketType = patch.marketType;
+        }
+      }
+
+      if (patch.quoteAmountUsdt !== undefined) {
+        const amt = Number(patch.quoteAmountUsdt);
+        if (!Number.isFinite(amt) || amt < 0.25 || amt > 100000) {
+          throw new Error('Trade margin amount must be between 0.25 and 100,000 USDT.');
+        }
+        this.state.quoteAmountUsdt = Number(amt.toFixed(2));
+      }
+
+      if (patch.leverage !== undefined) {
+        const lev = Math.floor(Number(patch.leverage));
+        if (!Number.isFinite(lev) || lev < 1 || lev > 20) {
+          throw new Error('Futures leverage must be between 1x and 20x.');
+        }
+        this.state.leverage = lev;
+      }
+
+      if (patch.maxDailyLossUsdt !== undefined) {
+        const cap = Number(patch.maxDailyLossUsdt);
+        if (!Number.isFinite(cap) || cap < 0.5 || cap > 10000) {
+          throw new Error('Daily max loss limit must be between 0.50 and 10,000 USDT.');
+        }
+        this.state.maxDailyLossUsdt = Number(cap.toFixed(2));
+      }
+
+      if (patch.paperDryRun !== undefined) {
+        if (this.state.inPosition && patch.paperDryRun !== this.state.paperDryRun) {
+          throw new Error('Close open position before switching Paper / Live-Demo mode.');
+        }
+        this.state.paperDryRun = Boolean(patch.paperDryRun);
+      }
+
+      if (patch.autoRotateCoins !== undefined) {
+        this.state.autoRotateCoins = Boolean(patch.autoRotateCoins);
+      }
+
+      if (patch.newsEventTradingEnabled !== undefined) {
+        this.state.newsEventTradingEnabled = Boolean(patch.newsEventTradingEnabled);
+      }
+
+      if (patch.watchlistSymbols !== undefined) {
+        const rawUnique = Array.from(
+          new Set(
+            patch.watchlistSymbols
+              .map((s) => (typeof s === 'string' ? s.trim().toUpperCase() : ''))
+              .filter((s) => /^[A-Z0-9]{4,20}$/.test(s))
+          )
+        );
+        const validChecks = await Promise.all(
+          rawUnique.map(async (sym) => ({
+            sym,
+            ok: Boolean(await binanceClient.getSymbolFilters(sym, this.state.marketType).catch(() => null)),
+          }))
+        );
+        const cleaned = validChecks.filter((c) => c.ok).map((c) => c.sym);
+        if (cleaned.length === 0) {
+          throw new Error('Watchlist must contain at least one valid Binance trading symbol.');
+        }
+        this.state.watchlistSymbols = cleaned;
+      }
+
+      saveBotState(this.state);
+      botLogger.info(
+        'STATE',
+        `Configuration updated: ${this.state.symbol} (${this.state.timeframe}) · ${this.state.marketType} ${this.state.leverage}x · ${this.state.quoteAmountUsdt} USDT margin · DailyLossMax $${this.state.maxDailyLossUsdt ?? 3} · autoRotate=${Boolean(this.state.autoRotateCoins)} · newsEvent=${this.state.newsEventTradingEnabled !== false}`
+      );
+      if (strategyChanged) {
+        this.stream.reconfigure(this.state.symbol, this.state.timeframe);
+        this.restartStrategyFallbackPoller();
+      }
+      this.emitChange();
+      return this.getState();
+    });
+  }
+}

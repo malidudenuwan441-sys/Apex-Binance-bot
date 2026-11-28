@@ -1,0 +1,6 @@
+{
+  "name": "ApexBinance Signal Bot",
+  "description": "Automated TradingView-to-Binance Spot trading bot with stop-loss monitoring, consecutive-loss auto-pause, atomic state persistence, and Oracle Cloud VPS PM2 deployment support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
