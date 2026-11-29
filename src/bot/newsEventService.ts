@@ -364,7 +364,7 @@ class NewsEventService {
   async evaluateEventSpike(symbol: string, newsSnap?: NewsEventSnapshot): Promise<EventSpikeSignal> {
     const cleanSymbol = symbol.trim().toUpperCase();
     const cached = this.spikeCache.get(cleanSymbol);
-    if (cached && Date.now() - cached.at < 12_000) {
+    if (cached && Date.now() - cached.at < 6_000) {
       return cached.data;
     }
 
@@ -404,7 +404,9 @@ class NewsEventService {
 
     const volRatio = avgVol > 0 ? Number((lastClosed.volume / avgVol).toFixed(2)) : 1;
     const prevVolRatio = avgVol > 0 ? Number((prevClosed.volume / avgVol).toFixed(2)) : 1;
+    const avg2mVolRatio = Number(((volRatio + prevVolRatio) / 2).toFixed(2));
     const movePct = lastClosed.open > 0 ? ((lastClosed.close - lastClosed.open) / lastClosed.open) * 100 : 0;
+    const move2mPct = prevClosed.open > 0 ? ((lastClosed.close - prevClosed.open) / prevClosed.open) * 100 : 0;
     const range = Math.max(1e-9, lastClosed.high - lastClosed.low);
     const body = Math.abs(lastClosed.close - lastClosed.open);
     const bodyRatio = body / range;
@@ -419,8 +421,8 @@ class NewsEventService {
     });
 
     const isPostEventWindow = snap.windowMode === 'POST_EVENT_BREAKOUT';
-    const minVolSpike = isPostEventWindow ? 2.4 : breakingNewsBias ? 2.6 : 3.4;
-    const minMovePct = isPostEventWindow ? 0.25 : 0.34;
+    const minVolSpike = isPostEventWindow ? 2.2 : breakingNewsBias ? 2.4 : 2.9;
+    const minMovePct = isPostEventWindow ? 0.22 : 0.28;
 
     let signal: SignalAction | null = null;
     let triggerType: EventSpikeSignal['triggerType'] = 'NONE';
@@ -431,11 +433,11 @@ class NewsEventService {
       note = `Pre-event wick guard (${snap.activeEventTitle} in ${snap.activeEventDeltaMins}m)`;
     } else {
       // Case 1: Clean 1m Volume + Taker Aggression Surge (not an exhaustion wick)
-      const cleanBullBody = movePct >= minMovePct && bodyRatio >= 0.55 && upperWick <= body * 0.4;
-      const cleanBearBody = movePct <= -minMovePct && bodyRatio >= 0.55 && lowerWick <= body * 0.4;
+      const cleanBullBody = movePct >= minMovePct && bodyRatio >= 0.52 && upperWick <= body * 0.45;
+      const cleanBearBody = movePct <= -minMovePct && bodyRatio >= 0.52 && lowerWick <= body * 0.45;
 
-      const bullTakerOk = taker >= 1.12 || (breakingNewsBias?.sentiment === 'BULLISH' && taker >= 1.02);
-      const bearTakerOk = taker <= 0.89 || (breakingNewsBias?.sentiment === 'BEARISH' && taker <= 0.98);
+      const bullTakerOk = taker >= 1.08 || (breakingNewsBias?.sentiment === 'BULLISH' && taker >= 1.0);
+      const bearTakerOk = taker <= 0.92 || (breakingNewsBias?.sentiment === 'BEARISH' && taker <= 1.0);
 
       // Avoid entering right into an extreme spike (> 2.2% in 1 minute usually snaps back)
       if (Math.abs(movePct) <= 2.2) {
@@ -450,21 +452,52 @@ class NewsEventService {
           score = Math.min(98, Math.round(72 + Math.min(16, volRatio * 3) + (breakingNewsBias ? 8 : 0)));
           note = `Event Surge SHORT (${triggerType.replace(/_/g, ' ')}) · 1m Vol ${volRatio}x · ${movePct.toFixed(2)}% · Taker ${taker}x`;
         } else if (
-          // Case 2: Post-Wick Follow-Through (previous 1m candle spiked >= 3x, current 1m closes breaking past it cleanly)
-          prevVolRatio >= 3.0 &&
-          bodyRatio >= 0.52 &&
-          volRatio >= 1.5
+          // Case 2: Post-Wick Follow-Through (previous 1m candle spiked >= 2.8x, current 1m closes breaking past it cleanly)
+          prevVolRatio >= 2.8 &&
+          bodyRatio >= 0.5 &&
+          volRatio >= 1.4
         ) {
-          if (movePct >= 0.22 && lastClosed.close > prevClosed.high && bullTakerOk) {
+          if (movePct >= 0.2 && lastClosed.close > prevClosed.high && bullTakerOk) {
             signal = 'BUY';
             triggerType = 'POST_EVENT_BREAKOUT';
             score = 82;
             note = `Post-Wick Breakout LONG · Prev Spike ${prevVolRatio}x + Follow ${volRatio}x (+${movePct.toFixed(2)}%)`;
-          } else if (movePct <= -0.22 && lastClosed.close < prevClosed.low && bearTakerOk) {
+          } else if (movePct <= -0.2 && lastClosed.close < prevClosed.low && bearTakerOk) {
             signal = 'SELL';
             triggerType = 'POST_EVENT_BREAKOUT';
             score = 82;
             note = `Post-Wick Breakdown SHORT · Prev Spike ${prevVolRatio}x + Follow ${volRatio}x (${movePct.toFixed(2)}%)`;
+          }
+        }
+
+        // Case 3: 2-Minute Momentum Cascade (2 consecutive 1m bars pushing with >= 2.0x avg volume and holding near extreme)
+        if (!signal && avg2mVolRatio >= 2.0 && Math.abs(move2mPct) >= 0.36 && Math.abs(move2mPct) <= 2.4) {
+          const high2m = Math.max(prevClosed.high, lastClosed.high);
+          const low2m = Math.min(prevClosed.low, lastClosed.low);
+          const range2m = Math.max(1e-9, high2m - low2m);
+          const closePos2m = (lastClosed.close - low2m) / range2m;
+          if (
+            move2mPct >= 0.36 &&
+            prevClosed.close > prevClosed.open &&
+            lastClosed.close > lastClosed.open &&
+            closePos2m >= 0.7 &&
+            taker >= 1.05
+          ) {
+            signal = 'BUY';
+            triggerType = 'VOLUME_SURGE';
+            score = Math.min(92, Math.round(76 + Math.min(10, avg2mVolRatio * 2.5)));
+            note = `2m Momentum Surge LONG · 2m +${move2mPct.toFixed(2)}% · AvgVol ${avg2mVolRatio}x · Taker ${taker}x`;
+          } else if (
+            move2mPct <= -0.36 &&
+            prevClosed.close < prevClosed.open &&
+            lastClosed.close < lastClosed.open &&
+            closePos2m <= 0.3 &&
+            taker <= 0.95
+          ) {
+            signal = 'SELL';
+            triggerType = 'VOLUME_SURGE';
+            score = Math.min(92, Math.round(76 + Math.min(10, avg2mVolRatio * 2.5)));
+            note = `2m Momentum Drop SHORT · 2m ${move2mPct.toFixed(2)}% · AvgVol ${avg2mVolRatio}x · Taker ${taker}x`;
           }
         }
       }

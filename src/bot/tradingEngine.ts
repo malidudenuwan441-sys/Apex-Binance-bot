@@ -21,7 +21,7 @@ import type {
   WebhookPayload,
 } from './types.ts';
 
-const STRATEGY_FALLBACK_MS = 10000;
+const STRATEGY_FALLBACK_MS = 8000;
 const RISK_FALLBACK_MS = 5000;
 const ALLOWED_TIMEFRAMES = new Set<CandleTimeframe>(['1m', '3m', '5m', '15m', '30m', '1h', '4h']);
 
@@ -342,7 +342,7 @@ export class TradingEngine extends EventEmitter {
 
     const volRatio = snapshot.volumeRatio ?? 1;
     const adxVal = snapshot.adx ?? 0;
-    if (snapshot.atrPercent < 0.17 || volRatio < 1.0 || adxVal < 19 || (snapshot.signalScore ?? 0) < 68) {
+    if (snapshot.atrPercent < 0.145 || volRatio < 0.9 || adxVal < 18 || (snapshot.signalScore ?? 0) < 64) {
       return;
     }
 
@@ -380,12 +380,12 @@ export class TradingEngine extends EventEmitter {
     const livePriceRef = snapshot.formingClosePrice ?? snapshot.lastClosedPrice;
     const distFromEmaFastPct =
       snapshot.emaFast > 0 ? Math.abs((livePriceRef - snapshot.emaFast) / snapshot.emaFast) * 100 : 0;
-    const maxChasingDistPct = Math.max(0.4, snapshot.atrPercent * 1.45);
+    const maxChasingDistPct = Math.max(0.48, snapshot.atrPercent * 1.7);
     if (distFromEmaFastPct > maxChasingDistPct) {
       return;
     }
 
-    const minRoomPct = Math.max(0.3, snapshot.atrPercent * 1.1);
+    const minRoomPct = Math.max(0.3, snapshot.atrPercent * 1.0);
     const roomToResPct =
       snapshot.resistanceLevel !== null && snapshot.resistanceLevel !== undefined && livePriceRef > 0
         ? ((snapshot.resistanceLevel - livePriceRef) / livePriceRef) * 100
@@ -395,14 +395,14 @@ export class TradingEngine extends EventEmitter {
         ? ((livePriceRef - snapshot.supportLevel) / livePriceRef) * 100
         : 99;
 
-    const hasLongRoom = roomToResPct >= minRoomPct || volRatio >= 1.6;
-    const hasShortRoom = roomToSupPct >= minRoomPct || volRatio >= 1.6;
+    const hasLongRoom = roomToResPct >= minRoomPct || volRatio >= 1.5;
+    const hasShortRoom = roomToSupPct >= minRoomPct || volRatio >= 1.5;
 
     // Require BOTH TradingView AND live Binance Taker Flow / Consensus to agree — never fight flow!
     const bullFlowConfirmed =
-      ext.bias === 'BULLISH' && ext.takerBuySellRatio >= 1.1 && ext.consensusScore >= 10;
+      ext.bias === 'BULLISH' && ext.takerBuySellRatio >= 1.08 && ext.consensusScore >= 10;
     const bearFlowConfirmed =
-      ext.bias === 'BEARISH' && ext.takerBuySellRatio <= 0.9 && ext.consensusScore <= -10;
+      ext.bias === 'BEARISH' && ext.takerBuySellRatio <= 0.92 && ext.consensusScore <= -10;
 
     const isStrongTvBuy = tv.rating5m === 'STRONG_BUY' && (tv.rating15m === 'BUY' || tv.rating15m === 'STRONG_BUY');
     const isStrongTvSell = tv.rating5m === 'STRONG_SELL' && (tv.rating15m === 'SELL' || tv.rating15m === 'STRONG_SELL');
@@ -417,6 +417,8 @@ export class TradingEngine extends EventEmitter {
       snapshot.formingClosePrice < snapshot.emaSlow;
 
     const nonExhaustion = volRatio < 3.0 || (adxVal >= 24 && formingMovePct >= 0.14);
+    const rsiUpper = adxVal >= 20 ? 74 : 65;
+    const rsiLower = adxVal >= 20 ? 25 : 35;
 
     if (
       isStrongTvBuy &&
@@ -427,7 +429,7 @@ export class TradingEngine extends EventEmitter {
       formingUp &&
       liveBrokenUp &&
       formingMovePct < maxSingleCandleMovePct &&
-      snapshot.rsi <= 65 &&
+      snapshot.rsi <= rsiUpper &&
       hasLongRoom &&
       nonExhaustion
     ) {
@@ -446,7 +448,7 @@ export class TradingEngine extends EventEmitter {
       formingDown &&
       liveBrokenDown &&
       formingMovePct < maxSingleCandleMovePct &&
-      snapshot.rsi >= 35 &&
+      snapshot.rsi >= rsiLower &&
       hasShortRoom &&
       nonExhaustion
     ) {
@@ -948,7 +950,7 @@ export class TradingEngine extends EventEmitter {
       return false;
     }
 
-    if (!forceScan && Date.now() - this.lastWatchlistScanAt < 20_000) {
+    if (!forceScan && Date.now() - this.lastWatchlistScanAt < 10_000) {
       return false;
     }
     this.lastWatchlistScanAt = Date.now();
@@ -1061,7 +1063,7 @@ export class TradingEngine extends EventEmitter {
     }
 
     // No coin has an immediate entry trigger right now — optionally switch focus to the coin with the strongest active trend/volatility
-    if (switchToTopMover && validItems.length > 0 && (forceScan || Date.now() - this.lastFocusSwitchAt >= 45_000)) {
+    if (switchToTopMover && validItems.length > 0 && (forceScan || Date.now() - this.lastFocusSwitchAt >= 20_000)) {
       const activeMovers = validItems.filter((item) => item.snap.regime !== 'LOW_VOLATILITY');
       const topMover = [...(activeMovers.length > 0 ? activeMovers : validItems)].sort(
         (a, b) => b.opportunityScore - a.opportunityScore
@@ -1126,7 +1128,7 @@ export class TradingEngine extends EventEmitter {
       return false;
     }
 
-    if (!forceScan && Date.now() - this.lastEventSpikeScanAt < 12_000) {
+    if (!forceScan && Date.now() - this.lastEventSpikeScanAt < 6_000) {
       return false;
     }
     this.lastEventSpikeScanAt = Date.now();
@@ -1409,20 +1411,30 @@ export class TradingEngine extends EventEmitter {
       }
     }
 
+    const activeSnap = this.indicatorSnapshot?.symbol === requestedSymbol ? this.indicatorSnapshot : null;
+    const highConvictionQuant = Boolean(
+      activeSnap &&
+        (activeSnap.signalScore ?? 0) >= 80 &&
+        (activeSnap.adx ?? 0) >= 22 &&
+        ((side === 'LONG' && activeSnap.macroTrend === 'BULLISH') ||
+          (side === 'SHORT' && activeSnap.macroTrend === 'BEARISH'))
+    );
+
     const ext = await binanceClient.getExternalMarketSignals(requestedSymbol).catch(() => null);
     if (ext) {
-      if (
-        side === 'LONG' &&
-        ((ext.bias === 'BEARISH' && ext.consensusScore <= -25 && ext.takerBuySellRatio < 0.9) ||
-          ext.takerBuySellRatio <= 0.78)
-      ) {
+      const longHeavySellBlock = highConvictionQuant
+        ? ext.takerBuySellRatio <= 0.65
+        : (ext.bias === 'BEARISH' && ext.consensusScore <= -25 && ext.takerBuySellRatio < 0.9) ||
+          ext.takerBuySellRatio <= 0.78;
+      const shortHeavyBuyBlock = highConvictionQuant
+        ? ext.takerBuySellRatio >= 1.65
+        : (ext.bias === 'BULLISH' && ext.consensusScore >= 25 && ext.takerBuySellRatio > 1.12) ||
+          ext.takerBuySellRatio >= 1.25;
+
+      if (side === 'LONG' && longHeavySellBlock) {
         return `Market Flow Guard blocked LONG ${requestedSymbol}: heavy sell flow (Taker ${ext.takerBuySellRatio}x, Score ${ext.consensusScore})`;
       }
-      if (
-        side === 'SHORT' &&
-        ((ext.bias === 'BULLISH' && ext.consensusScore >= 25 && ext.takerBuySellRatio > 1.12) ||
-          ext.takerBuySellRatio >= 1.25)
-      ) {
+      if (side === 'SHORT' && shortHeavyBuyBlock) {
         return `Market Flow Guard blocked SHORT ${requestedSymbol}: heavy buy flow (Taker ${ext.takerBuySellRatio}x, Score +${ext.consensusScore})`;
       }
     }
