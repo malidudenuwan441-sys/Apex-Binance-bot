@@ -340,6 +340,13 @@ export class TradingEngine extends EventEmitter {
       return;
     }
 
+    // Do not let external TradingView signal override dead volatility, dead volume, or low-quality market structure
+    const volRatio = snapshot.volumeRatio ?? 1;
+    const adxVal = snapshot.adx ?? 0;
+    if (snapshot.atrPercent < 0.165 || volRatio < 0.9 || adxVal < 18 || (snapshot.signalScore ?? 0) < 60) {
+      return;
+    }
+
     const hist = snapshot.historicalStats;
     const poorHistoricalEdge = Boolean(
       hist &&
@@ -369,26 +376,51 @@ export class TradingEngine extends EventEmitter {
       snapshot.formingOpenPrice && snapshot.formingClosePrice && snapshot.formingOpenPrice > 0
         ? (Math.abs(snapshot.formingClosePrice - snapshot.formingOpenPrice) / snapshot.formingOpenPrice) * 100
         : 0;
-    const maxSingleCandleMovePct = Math.max(1.45, snapshot.atrPercent * 4.2);
+    const maxSingleCandleMovePct = Math.max(1.25, snapshot.atrPercent * 3.5);
+
+    const livePriceRef = snapshot.formingClosePrice ?? snapshot.lastClosedPrice;
+    const distFromEmaFastPct =
+      snapshot.emaFast > 0 ? Math.abs((livePriceRef - snapshot.emaFast) / snapshot.emaFast) * 100 : 0;
+    const maxChasingDistPct = Math.max(0.45, snapshot.atrPercent * 1.75);
+    if (distFromEmaFastPct > maxChasingDistPct) {
+      return;
+    }
+
+    const minRoomPct = Math.max(0.26, snapshot.atrPercent * 0.95);
+    const roomToResPct =
+      snapshot.resistanceLevel !== null && snapshot.resistanceLevel !== undefined && livePriceRef > 0
+        ? ((snapshot.resistanceLevel - livePriceRef) / livePriceRef) * 100
+        : 99;
+    const roomToSupPct =
+      snapshot.supportLevel !== null && snapshot.supportLevel !== undefined && livePriceRef > 0
+        ? ((livePriceRef - snapshot.supportLevel) / livePriceRef) * 100
+        : 99;
+
+    const hasLongRoom = roomToResPct >= minRoomPct || volRatio >= 1.5;
+    const hasShortRoom = roomToSupPct >= minRoomPct || volRatio >= 1.5;
 
     const bullFlowConfirmed =
-      ext?.bias === 'BULLISH' || ((ext?.takerBuySellRatio ?? 1) >= 1.06 && ext?.bias !== 'BEARISH');
+      ext?.bias === 'BULLISH' || ((ext?.takerBuySellRatio ?? 1) >= 1.08 && ext?.bias !== 'BEARISH');
     const bearFlowConfirmed =
-      ext?.bias === 'BEARISH' || ((ext?.takerBuySellRatio ?? 1) <= 0.95 && ext?.bias !== 'BULLISH');
+      ext?.bias === 'BEARISH' || ((ext?.takerBuySellRatio ?? 1) <= 0.92 && ext?.bias !== 'BULLISH');
 
-    const heavyLiveBearBlock = Boolean(ext && ext.takerBuySellRatio <= 0.85 && ext.consensusScore <= -30);
-    const heavyLiveBullBlock = Boolean(ext && ext.takerBuySellRatio >= 1.15 && ext.consensusScore >= 30);
+    const heavyLiveBearBlock = Boolean(
+      ext && ((ext.takerBuySellRatio <= 0.85 && ext.consensusScore <= -25) || ext.takerBuySellRatio <= 0.78)
+    );
+    const heavyLiveBullBlock = Boolean(
+      ext && ((ext.takerBuySellRatio >= 1.15 && ext.consensusScore >= 25) || ext.takerBuySellRatio >= 1.25)
+    );
 
     const isStrongTvBuy = tv.rating5m === 'STRONG_BUY' && (tv.rating15m === 'BUY' || tv.rating15m === 'STRONG_BUY');
     const isStrongTvSell = tv.rating5m === 'STRONG_SELL' && (tv.rating15m === 'SELL' || tv.rating15m === 'STRONG_SELL');
 
     const strongTvBuy =
-      isStrongTvBuy ||
-      (tv.rating5m === 'BUY' && tv.score5m >= 0.2 && bullFlowConfirmed && (tv.rating15m === 'BUY' || tv.rating15m === 'STRONG_BUY'));
+      (isStrongTvBuy && bullFlowConfirmed) ||
+      (tv.rating5m === 'BUY' && tv.score5m >= 0.25 && bullFlowConfirmed && (tv.rating15m === 'BUY' || tv.rating15m === 'STRONG_BUY'));
 
     const strongTvSell =
-      isStrongTvSell ||
-      (tv.rating5m === 'SELL' && tv.score5m <= -0.2 && bearFlowConfirmed && (tv.rating15m === 'SELL' || tv.rating15m === 'STRONG_SELL'));
+      (isStrongTvSell && bearFlowConfirmed) ||
+      (tv.rating5m === 'SELL' && tv.score5m <= -0.25 && bearFlowConfirmed && (tv.rating15m === 'SELL' || tv.rating15m === 'STRONG_SELL'));
 
     const liveBrokenUp =
       snapshot.formingClosePrice !== null &&
@@ -399,19 +431,23 @@ export class TradingEngine extends EventEmitter {
       snapshot.formingClosePrice < snapshot.emaFast &&
       snapshot.formingClosePrice < snapshot.emaSlow;
 
-    const maxRsiBuy = isStrongTvBuy && (snapshot.adx ?? 0) >= 20 ? 85 : 74;
-    const minRsiSell = isStrongTvSell && (snapshot.adx ?? 0) >= 20 ? 10 : 25;
+    const maxRsiBuy = isStrongTvBuy && adxVal >= 22 ? 69 : 65;
+    const minRsiSell = isStrongTvSell && adxVal >= 22 ? 31 : 35;
+
+    // Avoid chasing right after an exhaustion blow-off candle (e.g. >3.5x volume spike on previous bar)
+    const nonExhaustion = volRatio < 3.2 || (adxVal >= 24 && formingMovePct >= 0.12);
 
     if (
       strongTvBuy &&
-      snapshot.macroTrend !== 'BEARISH' &&
-      (snapshot.regime === 'TRENDING_UP' ||
-        ((snapshot.adx ?? 0) >= 16 && (snapshot.lastClosedPrice > snapshot.emaFast || liveBrokenUp))) &&
+      snapshot.macroTrend === 'BULLISH' &&
+      (snapshot.regime === 'TRENDING_UP' || (adxVal >= 20 && liveBrokenUp && volRatio >= 1.1)) &&
       snapshot.formingZone === 'GREEN' &&
       formingUp &&
       (snapshot.lastClosedPrice >= snapshot.emaFast * 0.999 || liveBrokenUp) &&
       formingMovePct < maxSingleCandleMovePct &&
       snapshot.rsi <= maxRsiBuy &&
+      hasLongRoom &&
+      nonExhaustion &&
       !heavyLiveBearBlock
     ) {
       snapshot.liveSignal = 'BUY';
@@ -424,14 +460,15 @@ export class TradingEngine extends EventEmitter {
 
     if (
       strongTvSell &&
-      snapshot.macroTrend !== 'BULLISH' &&
-      (snapshot.regime === 'TRENDING_DOWN' ||
-        ((snapshot.adx ?? 0) >= 16 && (snapshot.lastClosedPrice < snapshot.emaFast || liveBrokenDown))) &&
+      snapshot.macroTrend === 'BEARISH' &&
+      (snapshot.regime === 'TRENDING_DOWN' || (adxVal >= 20 && liveBrokenDown && volRatio >= 1.1)) &&
       snapshot.formingZone === 'RED' &&
       formingDown &&
       (snapshot.lastClosedPrice <= snapshot.emaFast * 1.001 || liveBrokenDown) &&
       formingMovePct < maxSingleCandleMovePct &&
       snapshot.rsi >= minRsiSell &&
+      hasShortRoom &&
+      nonExhaustion &&
       !heavyLiveBullBlock
     ) {
       snapshot.liveSignal = 'SELL';
@@ -722,6 +759,23 @@ export class TradingEngine extends EventEmitter {
       botLogger.info(
         'STATE',
         `Bot reset cleanly by operator (${this.state.symbol}; runtime locks & logs cleared, PnL & closed trade ledger preserved)`
+      );
+      this.emitChange();
+      return this.getState();
+    });
+  }
+
+  async clearTradeHistory(): Promise<BotState> {
+    return this.runExclusive(async () => {
+      const removedCount = this.state.tradeHistory.length;
+      this.state.tradeHistory = [];
+      this.state.totalTrades = 0;
+      this.state.winningTrades = 0;
+      this.state.totalPnlUsdt = 0;
+      saveBotState(this.state);
+      botLogger.info(
+        'STATE',
+        `Trade history cleared by operator (${removedCount} closed trade records & cumulative PnL reset; runtime & daily risk guard preserved)`
       );
       this.emitChange();
       return this.getState();

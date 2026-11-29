@@ -360,7 +360,7 @@ function buildAutoRisk(atrPercent: number, roundTripFeePct: number): AutoRiskPro
     stopLossPercent: Number(clamp(atrPercent * 2.05, 0.58, 1.8).toFixed(2)),
     takeProfitPercent: Number(clamp(atrPercent * 3.7, 1.2, 4.5).toFixed(2)),
     trailingActivationPercent: Number(
-      clamp(Math.max(atrPercent * 1.32, roundTripFeePct * 3.1), 0.31, 1.2).toFixed(2)
+      clamp(Math.max(atrPercent * 1.5, roundTripFeePct * 3.7), 0.37, 1.25).toFixed(2)
     ),
     trailingCallbackPercent: Number(clamp(atrPercent * 0.62, 0.18, 0.6).toFixed(2)),
   };
@@ -1214,7 +1214,7 @@ export function evaluateBillWilliamsSignals(
   }
 
   const roundTripFeePct = Math.max(0.02, feePercentPerSide * 2);
-  const minTradableAtr = Math.max(0.14, roundTripFeePct * 1.35);
+  const minTradableAtr = Math.max(0.16, roundTripFeePct * 1.55);
   const autoRisk = buildAutoRisk(atrPercent, roundTripFeePct);
 
   let regime: MarketRegime = 'CHOPPY';

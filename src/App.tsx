@@ -265,6 +265,29 @@ export default function App() {
     }
   }
 
+  async function handleClearHistory() {
+    if (!auth.token) {
+      return;
+    }
+    setActionLoading(true);
+    setStatusError(null);
+    try {
+      const res = await fetch('/api/bot/clear-history', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${auth.token}` },
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        setStatusError(data.error || 'Failed to clear trade history');
+      } else {
+        setActionBanner('Trade history cleared: closed trade ledger & cumulative PnL counters reset.');
+      }
+      await fetchStatus();
+    } finally {
+      setActionLoading(false);
+    }
+  }
+
   async function handleResume() {
     if (!auth.token) {
       return;
@@ -495,6 +518,7 @@ export default function App() {
                   onStop={handleStopBot}
                   onTogglePause={handleTogglePause}
                   onReset={handleResetBot}
+                  onClearHistory={handleClearHistory}
                   onResume={handleResume}
                   onManualClose={handleManualClose}
                   onUpdateConfig={handleUpdateConfig}

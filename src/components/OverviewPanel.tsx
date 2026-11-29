@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Calendar, ExternalLink, Newspaper, Pause, Play, RefreshCw, RotateCcw, Square, XCircle, Zap } from 'lucide-react';
+import { AlertTriangle, Calendar, ExternalLink, Newspaper, Pause, Play, RefreshCw, RotateCcw, Square, Trash2, XCircle, Zap } from 'lucide-react';
 import { computeProfitLock } from '../bot/profitLock.ts';
 import type { ExitReason, MarketRegime, StatusResponse } from '../types';
 import { LiveCandlestickChart } from './LiveCandlestickChart';
@@ -11,6 +11,7 @@ interface OverviewPanelProps {
   onStop: () => Promise<void>;
   onTogglePause: () => Promise<void>;
   onReset: () => Promise<void>;
+  onClearHistory: () => Promise<void>;
   onResume: () => Promise<void>;
   onManualClose: () => Promise<void>;
   onUpdateConfig: (patch: {
@@ -112,6 +113,7 @@ export function OverviewPanel({
   onStop,
   onTogglePause,
   onReset,
+  onClearHistory,
   onResume,
   onManualClose,
   onUpdateConfig,
@@ -121,6 +123,7 @@ export function OverviewPanel({
   const { state, indicator, wallet, news, market, environment, logs } = status;
   const [reasonFilter, setReasonFilter] = useState<'ALL' | ExitReason>('ALL');
   const [confirmClose, setConfirmClose] = useState(false);
+  const [confirmClearHistory, setConfirmClearHistory] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [draftMargin, setDraftMargin] = useState(String(state.quoteAmountUsdt));
   const [draftLeverage, setDraftLeverage] = useState(state.leverage);
@@ -1394,31 +1397,71 @@ export function OverviewPanel({
               Completed round-trip executions with fill pricing, side, and exit trigger
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
-            {(['ALL', 'SIGNAL', 'TAKE_PROFIT', 'TRAILING_STOP', 'STOP_LOSS', 'MANUAL'] as const).map((tab) => (
-              <button
-                key={tab}
-                type="button"
-                onClick={() => setReasonFilter(tab)}
-                className={`px-3 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                  reasonFilter === tab
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {tab === 'ALL'
-                  ? 'All'
-                  : tab === 'SIGNAL'
-                    ? 'Signal'
-                    : tab === 'TAKE_PROFIT'
-                      ? 'Take-Profit'
-                      : tab === 'TRAILING_STOP'
-                        ? 'Trailing'
-                        : tab === 'STOP_LOSS'
-                          ? 'Stop-Loss'
-                          : 'Manual'}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
+              {(['ALL', 'SIGNAL', 'TAKE_PROFIT', 'TRAILING_STOP', 'STOP_LOSS', 'MANUAL'] as const).map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => setReasonFilter(tab)}
+                  className={`px-3 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    reasonFilter === tab
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {tab === 'ALL'
+                    ? 'All'
+                    : tab === 'SIGNAL'
+                      ? 'Signal'
+                      : tab === 'TAKE_PROFIT'
+                        ? 'Take-Profit'
+                        : tab === 'TRAILING_STOP'
+                          ? 'Trailing'
+                          : tab === 'STOP_LOSS'
+                            ? 'Stop-Loss'
+                            : 'Manual'}
+                </button>
+              ))}
+            </div>
+
+            {state.tradeHistory.length > 0 || state.totalTrades > 0 || state.totalPnlUsdt !== 0 ? (
+              confirmClearHistory ? (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={actionLoading}
+                    onClick={async () => {
+                      await onClearHistory();
+                      setConfirmClearHistory(false);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Confirm Clear
+                  </button>
+                  <button
+                    type="button"
+                    disabled={actionLoading}
+                    onClick={() => setConfirmClearHistory(false)}
+                    className="px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={actionLoading}
+                  onClick={() => setConfirmClearHistory(true)}
+                  title="Clear closed trade history and reset cumulative ledger PnL counters"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 disabled:opacity-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Reset History
+                </button>
+              )
+            ) : null}
           </div>
         </div>
 
