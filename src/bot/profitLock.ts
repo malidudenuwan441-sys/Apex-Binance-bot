@@ -38,7 +38,7 @@ export function computeProfitLock(input: ProfitLockInput): ProfitLockStatus {
   const safeEntry = entryPrice > 0 ? entryPrice : 1;
   const atrEst = Math.max(0.18, stopLossPercent / 2.1);
 
-  const t1Arm = Math.max(0.37, trailingActivationPercent);
+  const t1Arm = Math.max(0.35, trailingActivationPercent);
   const t2Arm = Math.max(t1Arm * 1.65, atrEst * 1.95);
   const t3Arm = Math.max(t1Arm * 2.35, atrEst * 2.65);
   const t4Arm = Math.max(t1Arm * 3.1, atrEst * 3.35);
@@ -77,7 +77,7 @@ export function computeProfitLock(input: ProfitLockInput): ProfitLockStatus {
     let minRetainPct = feeFloorPct;
     if (tier === 1) {
       callbackPct = Math.max(0.18, trailingCallbackPercent);
-      minRetainPct = Math.max(feeFloorPct + 0.11, peakGainPct * 0.56);
+      minRetainPct = Math.max(feeFloorPct + 0.1, peakGainPct * 0.56);
     } else if (tier === 2) {
       callbackPct = Math.max(0.14, trailingCallbackPercent * 0.65);
       minRetainPct = Math.max(feeFloorPct + 0.12, peakGainPct * 0.62);

@@ -358,11 +358,11 @@ function computeSeries(candles: KlineCandle[]): { bars: IndicatorBar[]; indexToB
 function buildAutoRisk(atrPercent: number, roundTripFeePct: number): AutoRiskProfile {
   return {
     stopLossPercent: Number(clamp(atrPercent * 2.05, 0.58, 1.8).toFixed(2)),
-    takeProfitPercent: Number(clamp(atrPercent * 3.7, 1.2, 4.5).toFixed(2)),
+    takeProfitPercent: Number(clamp(atrPercent * 3.8, 1.2, 4.5).toFixed(2)),
     trailingActivationPercent: Number(
-      clamp(Math.max(atrPercent * 1.5, roundTripFeePct * 3.7), 0.37, 1.25).toFixed(2)
+      clamp(Math.max(atrPercent * 1.4, roundTripFeePct * 3.5), 0.35, 1.25).toFixed(2)
     ),
-    trailingCallbackPercent: Number(clamp(atrPercent * 0.62, 0.18, 0.6).toFixed(2)),
+    trailingCallbackPercent: Number(clamp(atrPercent * 0.55, 0.18, 0.55).toFixed(2)),
   };
 }
 
@@ -701,9 +701,10 @@ function evaluateCandleEntryAt(params: {
   // Path 4: Historical Support / Resistance Snap-Back Reversal (Mean Reversion / V-Bounce)
   else if (
     (distPct < -atrPercent * 1.15 || prevDistPct < -atrPercent * 1.15) &&
-    (cleanBullCandle || bullReversalCandle) &&
-    rsi <= 41 &&
-    volumeRatio >= 1.05 &&
+    cleanBullCandle &&
+    bar.zone !== 'RED' &&
+    rsi <= 40 &&
+    volumeRatio >= 1.1 &&
     (!(macroTrend === 'BEARISH' && adx.adx > 26) || (bar.zone === 'GREEN' && bodyRatio >= 0.48 && volumeRatio >= 1.35))
   ) {
     if (!hasLongRoom) {
@@ -714,9 +715,10 @@ function evaluateCandleEntryAt(params: {
     }
   } else if (
     (distPct > atrPercent * 1.15 || prevDistPct > atrPercent * 1.15) &&
-    (cleanBearCandle || bearReversalCandle) &&
-    rsi >= 59 &&
-    volumeRatio >= 1.05 &&
+    cleanBearCandle &&
+    bar.zone !== 'GREEN' &&
+    rsi >= 60 &&
+    volumeRatio >= 1.1 &&
     (!(macroTrend === 'BULLISH' && adx.adx > 26) || (bar.zone === 'RED' && bodyRatio >= 0.48 && volumeRatio >= 1.35))
   ) {
     if (!hasShortRoom) {
@@ -726,23 +728,25 @@ function evaluateCandleEntryAt(params: {
       setupLabel = 'Resistance Snap-Back SHORT';
     }
   }
-  // Path 5: Fresh 5m Impulse Breakout / Breakdown (catches fast high-volume surges without chasing runaway blow-offs)
+  // Path 5: Fresh 5m Impulse Breakout / Breakdown (tightly capped against over-extended chasing)
   else if (
     Number.isFinite(emaQuick) &&
     Number.isFinite(emaSlow) &&
+    aboveEma200 &&
     lastCandle.close > emaQuick &&
     lastCandle.close > emaFast &&
     lastCandle.close > emaSlow &&
-    (prevCandle.close <= emaSlow || prevCandle.low <= emaFast * 1.001 || (macroTrend === 'BULLISH' && prevCandle.close <= emaQuick)) &&
-    distPct < Math.max(2.2, atrPercent * (volumeRatio >= 1.8 ? 3.8 : 1.8)) &&
+    (prevCandle.close <= emaSlow || prevCandle.low <= emaFast * 1.001) &&
+    distPct < atrPercent * 1.65 &&
     cleanBullCandle &&
-    bodyRatio >= 0.5 &&
+    bodyRatio >= 0.48 &&
     bar.zone === 'GREEN' &&
-    volumeRatio >= (macroTrend === 'BEARISH' ? 1.55 : 1.2) &&
-    adx.adx >= (macroTrend === 'BEARISH' ? 20 : 17) &&
+    macroTrend !== 'BEARISH' &&
+    volumeRatio >= 1.2 &&
+    adx.adx >= 18 &&
     adx.diPlus > adx.diMinus &&
-    rsi >= 42 &&
-    rsi <= (volumeRatio >= 1.8 ? 76 : 66)
+    rsi >= 43 &&
+    rsi <= 64
   ) {
     if (!hasLongRoom) {
       blockReason = `Blocked Impulse Breakout BUY near resistance ($${resistance?.toFixed(2)})`;
@@ -753,19 +757,21 @@ function evaluateCandleEntryAt(params: {
   } else if (
     Number.isFinite(emaQuick) &&
     Number.isFinite(emaSlow) &&
+    belowEma200 &&
     lastCandle.close < emaQuick &&
     lastCandle.close < emaFast &&
     lastCandle.close < emaSlow &&
-    (prevCandle.close >= emaSlow || prevCandle.high >= emaFast * 0.999 || (macroTrend === 'BEARISH' && prevCandle.close >= emaQuick)) &&
-    distPct > -Math.max(2.2, atrPercent * (volumeRatio >= 1.8 ? 3.8 : 1.8)) &&
+    (prevCandle.close >= emaSlow || prevCandle.high >= emaFast * 0.999) &&
+    distPct > -atrPercent * 1.65 &&
     cleanBearCandle &&
-    bodyRatio >= 0.5 &&
+    bodyRatio >= 0.48 &&
     bar.zone === 'RED' &&
-    volumeRatio >= (macroTrend === 'BULLISH' ? 1.55 : 1.2) &&
-    adx.adx >= (macroTrend === 'BULLISH' ? 20 : 17) &&
+    macroTrend !== 'BULLISH' &&
+    volumeRatio >= 1.2 &&
+    adx.adx >= 18 &&
     adx.diMinus > adx.diPlus &&
-    rsi >= (volumeRatio >= 1.8 ? 18 : 32) &&
-    rsi <= 58
+    rsi >= 36 &&
+    rsi <= 57
   ) {
     if (!hasShortRoom) {
       blockReason = `Blocked Impulse Breakdown SELL near support ($${support?.toFixed(2)})`;
@@ -1036,25 +1042,10 @@ function runHistoricalBacktest(params: {
           bar !== undefined &&
           ((side === 'LONG' && bar.zone === 'RED') || (side === 'SHORT' && bar.zone === 'GREEN'));
 
-        if (netClosePct > 0.28 && adverseZone) {
+        if (netClosePct > 0.30 && adverseZone) {
           exitPrice = candle.close;
-        } else if (
-          candlesHeld >= 2 &&
-          tier === 0 &&
-          netClosePct <= -0.25 &&
-          i >= 2 &&
-          ((side === 'LONG' &&
-            closedKlines[i - 1].close < closedKlines[i - 1].open &&
-            candle.close < candle.open &&
-            candle.close < emaFastSeries[i]) ||
-            (side === 'SHORT' &&
-              closedKlines[i - 1].close > closedKlines[i - 1].open &&
-              candle.close > candle.open &&
-              candle.close > emaFastSeries[i]))
-        ) {
-          exitPrice = candle.close;
-        } else if (candlesHeld >= 18 && tier === 0 && (adverseZone || netClosePct <= 0.15)) {
-          // Stale-trade time-decay exit: free capital when momentum stalls after 18 candles
+        } else if (candlesHeld >= 20 && tier === 0 && (adverseZone || netClosePct <= -0.05) && netClosePct <= 0.15) {
+          // Stale-trade time-decay exit: free capital when momentum stalls after 20 candles
           exitPrice = candle.close;
         }
       }
@@ -1340,38 +1331,48 @@ export function evaluateBillWilliamsSignals(
         ? Math.max(volumeRatio, computeVolumeRatioAt([...closedKlines, lastRaw], closedKlines.length, 20))
         : volumeRatio;
 
+    const prevAdxVal = adxSeries[Math.max(0, latestIdx - 1)]?.adx ?? adxPoint.adx;
+    const adxNotCollapsing = adxPoint.adx >= prevAdxVal - 1.2 || adxPoint.adx >= 22;
+    const liveDistPct = Number.isFinite(emaFast) && emaFast > 0 ? Math.abs((lastRaw.close - emaFast) / emaFast) * 100 : 0;
+
     if (
       atrPercent >= minTradableAtr &&
-      elapsedMs >= 40_000 &&
-      liveBodyPct >= minLiveBodyPct &&
-      adxPoint.adx >= 16 &&
+      elapsedMs >= 90_000 &&
+      liveBodyPct >= Math.max(0.10, minLiveBodyPct) &&
+      liveDistPct <= Math.max(0.4, atrPercent * 1.45) &&
+      adxPoint.adx >= 18 &&
+      adxNotCollapsing &&
       !poorHistoricalEdge
     ) {
       const strongLiveBullBreak =
         lastRaw.close > emaQuick &&
         lastRaw.close > emaFast &&
+        lastRaw.close > emaSlow &&
         liveBodyPct >= Math.max(0.18, atrPercent * 0.55) &&
-        projectedVolRatio >= 0.9;
+        projectedVolRatio >= 1.35;
       const strongLiveBearBreak =
         lastRaw.close < emaQuick &&
         lastRaw.close < emaFast &&
+        lastRaw.close < emaSlow &&
         liveBodyPct >= Math.max(0.18, atrPercent * 0.55) &&
-        projectedVolRatio >= 0.9;
+        projectedVolRatio >= 1.35;
 
       if (
+        macroTrend === 'BULLISH' &&
         lastRaw.close > lastRaw.open &&
         formingZone === 'GREEN' &&
         Number.isFinite(emaQuick) &&
         lastRaw.close > emaQuick &&
-        (lastRaw.close > emaFast || (macroTrend === 'BULLISH' && projectedVolRatio >= 1.1)) &&
-        ((emaFast >= emaSlow * 0.999 && macroTrend !== 'BEARISH' && adxPoint.diPlus >= adxPoint.diMinus) ||
-          (strongLiveBullBreak && macroTrend !== 'BEARISH')) &&
-        liveUpperWick <= liveBodyAbs * 0.55 &&
-        rsi <= (adxPoint.adx >= 22 ? 80 : 72) &&
+        lastRaw.close > emaFast &&
+        (!Number.isFinite(ema200) || lastRaw.close >= ema200) &&
+        ((emaFast > emaSlow && adxPoint.diPlus > adxPoint.diMinus) || strongLiveBullBreak) &&
+        liveUpperWick <= liveBodyAbs * 0.45 &&
+        rsi >= 43 &&
+        rsi <= (adxPoint.adx >= 22 ? 68 : 64) &&
         (resistanceLevel === null ||
           lastRaw.close >= resistanceLevel ||
-          projectedVolRatio >= 1.35 ||
-          ((resistanceLevel - lastRaw.close) / lastRaw.close) * 100 >= Math.max(0.24, atrPercent * 0.55))
+          projectedVolRatio >= 1.45 ||
+          ((resistanceLevel - lastRaw.close) / lastRaw.close) * 100 >= Math.max(0.28, atrPercent * 0.85))
       ) {
         const liveScore = scoreSetup({
           direction: 'BUY',
@@ -1389,24 +1390,26 @@ export function evaluateBillWilliamsSignals(
           strongBody: true,
           hasClearRoom: true,
         });
-        if (liveScore >= 64) {
+        if (liveScore >= 72) {
           liveSignal = 'BUY';
           signalScore = Math.max(signalScore, liveScore);
         }
       } else if (
+        macroTrend === 'BEARISH' &&
         lastRaw.close < lastRaw.open &&
         formingZone === 'RED' &&
         Number.isFinite(emaQuick) &&
         lastRaw.close < emaQuick &&
-        (lastRaw.close < emaFast || (macroTrend === 'BEARISH' && projectedVolRatio >= 1.1)) &&
-        ((emaFast <= emaSlow * 1.001 && macroTrend !== 'BULLISH' && adxPoint.diMinus >= adxPoint.diPlus) ||
-          (strongLiveBearBreak && macroTrend !== 'BULLISH')) &&
-        liveLowerWick <= liveBodyAbs * 0.55 &&
-        rsi >= (adxPoint.adx >= 22 ? 12 : 26) &&
+        lastRaw.close < emaFast &&
+        (!Number.isFinite(ema200) || lastRaw.close <= ema200) &&
+        ((emaFast < emaSlow && adxPoint.diMinus > adxPoint.diPlus) || strongLiveBearBreak) &&
+        liveLowerWick <= liveBodyAbs * 0.45 &&
+        rsi <= 57 &&
+        rsi >= (adxPoint.adx >= 22 ? 32 : 36) &&
         (supportLevel === null ||
           lastRaw.close <= supportLevel ||
-          projectedVolRatio >= 1.35 ||
-          ((lastRaw.close - supportLevel) / lastRaw.close) * 100 >= Math.max(0.24, atrPercent * 0.55))
+          projectedVolRatio >= 1.45 ||
+          ((lastRaw.close - supportLevel) / lastRaw.close) * 100 >= Math.max(0.28, atrPercent * 0.85))
       ) {
         const liveScore = scoreSetup({
           direction: 'SELL',
@@ -1424,7 +1427,7 @@ export function evaluateBillWilliamsSignals(
           strongBody: true,
           hasClearRoom: true,
         });
-        if (liveScore >= 64) {
+        if (liveScore >= 72) {
           liveSignal = 'SELL';
           signalScore = Math.max(signalScore, liveScore);
         }

@@ -1590,7 +1590,7 @@ export function OverviewPanel({
               >
                 {entry.category}
               </span>
-              <span className="text-slate-800 break-words min-w-0 flex-1">{entry.message}</span>
+              <span className="text-slate-800 break-words w-full sm:w-auto sm:min-w-0 sm:flex-1">{entry.message}</span>
             </div>
           ))}
         </div>
