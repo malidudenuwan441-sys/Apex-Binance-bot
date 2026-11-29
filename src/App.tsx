@@ -4,7 +4,7 @@ import { AuthGate } from './components/AuthGate';
 import { OverviewPanel } from './components/OverviewPanel';
 import { VpsDeployGuide } from './components/VpsDeployGuide';
 import { WebhookTester } from './components/WebhookTester';
-import type { StartBotResult, StatusResponse } from './types';
+import type { CandleTimeframe, StartBotResult, StatusResponse } from './types';
 
 type ActiveTab = 'overview' | 'webhook' | 'deploy';
 
@@ -288,6 +288,29 @@ export default function App() {
     }
   }
 
+  async function handleResetRiskGuard() {
+    if (!auth.token) {
+      return;
+    }
+    setActionLoading(true);
+    setStatusError(null);
+    try {
+      const res = await fetch('/api/bot/reset-risk-guard', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${auth.token}` },
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        setStatusError(data.error || 'Failed to reset autonomous risk guard');
+      } else {
+        setActionBanner('Autonomous Risk Guard reset: consecutive losses & daily PnL cap cleared.');
+      }
+      await fetchStatus();
+    } finally {
+      setActionLoading(false);
+    }
+  }
+
   async function handleResume() {
     if (!auth.token) {
       return;
@@ -331,6 +354,7 @@ export default function App() {
 
   async function handleUpdateConfig(patch: {
     symbol?: string;
+    timeframe?: CandleTimeframe;
     quoteAmountUsdt?: number;
     leverage?: number;
     autoRotateCoins?: boolean;
@@ -355,6 +379,7 @@ export default function App() {
       const data = (await res.json()) as {
         state?: {
           symbol: string;
+          timeframe: CandleTimeframe;
           quoteAmountUsdt: number;
           leverage: number;
           autoRotateCoins?: boolean;
@@ -371,7 +396,7 @@ export default function App() {
             ? ` · Daily Loss Max $${Number(data.state.maxDailyLossUsdt).toFixed(2)}`
             : '';
         setActionBanner(
-          `${data.state.symbol} · ${data.state.quoteAmountUsdt} USDT margin · ${data.state.leverage}x (${(data.state.quoteAmountUsdt * data.state.leverage).toFixed(2)} USDT order)${dailyCapLabel} · Auto-Rotate ${data.state.autoRotateCoins ? 'ON' : 'OFF'} · News/Event ${data.state.newsEventTradingEnabled !== false ? 'ON' : 'OFF'}`
+          `${data.state.symbol} (${data.state.timeframe}) · ${data.state.quoteAmountUsdt} USDT margin · ${data.state.leverage}x (${(data.state.quoteAmountUsdt * data.state.leverage).toFixed(2)} USDT order)${dailyCapLabel} · Auto-Rotate ${data.state.autoRotateCoins ? 'ON' : 'OFF'} · News/Event ${data.state.newsEventTradingEnabled !== false ? 'ON' : 'OFF'}`
         );
       }
       await fetchStatus();
@@ -519,6 +544,7 @@ export default function App() {
                   onTogglePause={handleTogglePause}
                   onReset={handleResetBot}
                   onClearHistory={handleClearHistory}
+                  onResetRiskGuard={handleResetRiskGuard}
                   onResume={handleResume}
                   onManualClose={handleManualClose}
                   onUpdateConfig={handleUpdateConfig}

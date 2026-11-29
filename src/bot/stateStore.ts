@@ -157,9 +157,9 @@ export function loadBotState(): BotState {
           : null;
     }
 
-    // Autonomous algorithm manages timeframe & strategy automatically
+    // Autonomous algorithm preserves operator-selected timeframe if valid
     merged.autoStrategyEnabled = true;
-    merged.timeframe = defaults.timeframe;
+    merged.timeframe = ALLOWED_TIMEFRAMES.has(merged.timeframe) ? merged.timeframe : defaults.timeframe;
     merged.cooldownCandlesRemaining = Math.max(0, Number(merged.cooldownCandlesRemaining) || 0);
     merged.leverage = Math.max(1, Math.min(20, Math.floor(Number(merged.leverage) || 1)));
     merged.quoteAmountUsdt = Math.max(0.25, Number((Number(merged.quoteAmountUsdt) || 1.5).toFixed(2)));

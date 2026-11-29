@@ -357,12 +357,12 @@ function computeSeries(candles: KlineCandle[]): { bars: IndicatorBar[]; indexToB
 
 function buildAutoRisk(atrPercent: number, roundTripFeePct: number): AutoRiskProfile {
   return {
-    stopLossPercent: Number(clamp(atrPercent * 2.0, 0.55, 1.15).toFixed(2)),
-    takeProfitPercent: Number(clamp(atrPercent * 3.8, 1.2, 4.5).toFixed(2)),
+    stopLossPercent: Number(clamp(atrPercent * 1.85, 0.50, 0.95).toFixed(2)),
+    takeProfitPercent: Number(clamp(atrPercent * 3.9, 1.35, 4.5).toFixed(2)),
     trailingActivationPercent: Number(
-      clamp(Math.max(atrPercent * 1.4, roundTripFeePct * 3.5), 0.35, 1.25).toFixed(2)
+      clamp(Math.max(atrPercent * 1.75, roundTripFeePct * 5.0), 0.50, 1.30).toFixed(2)
     ),
-    trailingCallbackPercent: Number(clamp(atrPercent * 0.55, 0.18, 0.55).toFixed(2)),
+    trailingCallbackPercent: Number(clamp(atrPercent * 0.65, 0.24, 0.55).toFixed(2)),
   };
 }
 
@@ -565,9 +565,9 @@ function evaluateCandleEntryAt(params: {
 
   const aboveEma200 = !Number.isFinite(ema200) || lastCandle.close >= ema200;
   const belowEma200 = !Number.isFinite(ema200) || lastCandle.close <= ema200;
-  const trendRsiFloor = adx.adx >= 20 ? 24 : 34;
-  const trendRsiCeil = adx.adx >= 20 ? 76 : 66;
-  const notBlowOffVol = volumeRatio <= 3.5;
+  const trendRsiFloor = adx.adx >= 20 ? 34 : 38;
+  const trendRsiCeil = adx.adx >= 20 ? 66 : 62;
+  const notBlowOffVol = volumeRatio <= 2.6;
 
   // Path 1: Macro-Aligned Trend Momentum Continuation
   if (
@@ -1203,7 +1203,7 @@ export function evaluateBillWilliamsSignals(
   }
 
   const roundTripFeePct = Math.max(0.02, feePercentPerSide * 2);
-  const minTradableAtr = Math.max(0.145, roundTripFeePct * 1.45);
+  const minTradableAtr = Math.max(0.165, roundTripFeePct * 1.65);
   const autoRisk = buildAutoRisk(atrPercent, roundTripFeePct);
 
   let regime: MarketRegime = 'CHOPPY';
@@ -1333,15 +1333,15 @@ export function evaluateBillWilliamsSignals(
     const adxNotCollapsing = adxPoint.adx >= prevAdxVal - 1.2 || adxPoint.adx >= 22;
     const liveDistQuickPct =
       Number.isFinite(emaQuick) && emaQuick > 0 ? Math.abs((lastRaw.close - emaQuick) / emaQuick) * 100 : 0;
-    const liveRsiFloor = adxPoint.adx >= 20 ? 25 : 35;
-    const liveRsiCeil = adxPoint.adx >= 20 ? 74 : 64;
+    const liveRsiFloor = adxPoint.adx >= 20 ? 35 : 38;
+    const liveRsiCeil = adxPoint.adx >= 20 ? 66 : 62;
 
     if (
       atrPercent >= minTradableAtr &&
       elapsedMs >= 45_000 &&
       liveBodyPct >= Math.max(0.10, minLiveBodyPct) &&
       liveDistQuickPct <= Math.max(0.45, atrPercent * 1.65) &&
-      projectedVolRatio <= 3.5 &&
+      projectedVolRatio <= 2.6 &&
       adxPoint.adx >= 18 &&
       adxNotCollapsing &&
       !poorHistoricalEdge

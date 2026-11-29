@@ -1,11 +1,20 @@
 import { EventEmitter } from 'node:events';
 import type { KlineCandle } from './billWilliams.ts';
 import { botLogger } from './logger.ts';
-import type { CandleTimeframe } from './types.ts';
+import type { CandleTimeframe, ExecutionMode, MarketType } from './types.ts';
 
-const WS_HOSTS = [
+const SPOT_WS_HOSTS = [
   'wss://data-stream.binance.vision',
   'wss://stream.binance.com:9443',
+];
+
+const FUTURES_LIVE_WS_HOSTS = [
+  'wss://fstream.binance.com',
+];
+
+const FUTURES_TESTNET_WS_HOSTS = [
+  'wss://fstream.binancefuture.com',
+  'wss://stream.binancefuture.com',
 ];
 
 export interface LiveTickEvent {
@@ -22,14 +31,16 @@ export interface LiveKlineEvent {
 }
 
 /**
- * Connects directly to Binance public WebSocket streams (@miniTicker + @kline_<tf>)
- * so live market prices, forming candles, SL/TP/Trailing protection, and UI updates
- * execute with sub-second (~0ms polling) latency.
+ * Connects directly to Binance WebSocket streams (@miniTicker + @kline_<tf>)
+ * matching the active execution venue (Spot vs Live Futures vs Testnet/Demo Futures)
+ * so real-time SL/TP/Trailing protection never triggers off a different market's price.
  */
 export class MarketStream extends EventEmitter {
   private ws: WebSocket | null = null;
   private symbol = 'BTCUSDT';
   private timeframe: CandleTimeframe = '5m';
+  private marketType: MarketType = 'FUTURES';
+  private executionMode: ExecutionMode = 'TESTNET';
   private hostIndex = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
@@ -38,20 +49,49 @@ export class MarketStream extends EventEmitter {
   private lastTickAt: number | null = null;
   private latestFormingCandle: KlineCandle | null = null;
 
-  start(symbol: string, timeframe: CandleTimeframe): void {
+  private getWsHosts(): string[] {
+    if (this.marketType === 'FUTURES') {
+      return this.executionMode === 'TESTNET' ? FUTURES_TESTNET_WS_HOSTS : FUTURES_LIVE_WS_HOSTS;
+    }
+    return SPOT_WS_HOSTS;
+  }
+
+  start(
+    symbol: string,
+    timeframe: CandleTimeframe,
+    marketType: MarketType = 'FUTURES',
+    executionMode: ExecutionMode = 'TESTNET'
+  ): void {
     this.stopped = false;
     this.symbol = symbol.trim().toUpperCase();
     this.timeframe = timeframe;
+    this.marketType = marketType;
+    this.executionMode = executionMode;
+    this.hostIndex = 0;
     this.connect();
   }
 
-  reconfigure(symbol: string, timeframe: CandleTimeframe): void {
+  reconfigure(
+    symbol: string,
+    timeframe: CandleTimeframe,
+    marketType: MarketType = this.marketType,
+    executionMode: ExecutionMode = this.executionMode
+  ): void {
     const clean = symbol.trim().toUpperCase();
-    if (clean === this.symbol && timeframe === this.timeframe && this.ws) {
+    if (
+      clean === this.symbol &&
+      timeframe === this.timeframe &&
+      marketType === this.marketType &&
+      executionMode === this.executionMode &&
+      this.ws
+    ) {
       return;
     }
     this.symbol = clean;
     this.timeframe = timeframe;
+    this.marketType = marketType;
+    this.executionMode = executionMode;
+    this.hostIndex = 0;
     this.lastPrice = null;
     this.latestFormingCandle = null;
     if (!this.stopped) {
@@ -102,7 +142,8 @@ export class MarketStream extends EventEmitter {
     if (this.stopped || this.reconnectTimer) {
       return;
     }
-    this.hostIndex = (this.hostIndex + 1) % WS_HOSTS.length;
+    const hosts = this.getWsHosts();
+    this.hostIndex = (this.hostIndex + 1) % hosts.length;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       this.connect();
@@ -115,23 +156,29 @@ export class MarketStream extends EventEmitter {
     }
     this.cleanupSocket();
 
-    const symLower = this.symbol.toLowerCase();
-    const host = WS_HOSTS[this.hostIndex];
-    const url = `${host}/stream?streams=${symLower}@miniTicker/${symLower}@kline_${this.timeframe}`;
+    const connSymbol = this.symbol;
+    const connTimeframe = this.timeframe;
+    const symLower = connSymbol.toLowerCase();
+    const hosts = this.getWsHosts();
+    const host = hosts[this.hostIndex % hosts.length];
+    const url = `${host}/stream?streams=${symLower}@miniTicker/${symLower}@kline_${connTimeframe}`;
 
     try {
       const ws = new WebSocket(url);
       this.ws = ws;
 
       ws.addEventListener('open', () => {
-        if (this.ws !== ws) return;
+        if (this.ws !== ws || connSymbol !== this.symbol) return;
         this.connected = true;
         this.emit('status', { connected: true });
-        botLogger.info('SYSTEM', `Live WebSocket connected (${host.replace('wss://', '')} · ${this.symbol} ${this.timeframe})`);
+        botLogger.info(
+          'SYSTEM',
+          `Live WebSocket connected (${host.replace('wss://', '')} · ${connSymbol} ${connTimeframe} · ${this.marketType} ${this.executionMode})`
+        );
       });
 
       ws.addEventListener('message', (event) => {
-        if (this.ws !== ws) return;
+        if (this.ws !== ws || connSymbol !== this.symbol) return;
         try {
           const rawText = typeof event.data === 'string' ? event.data : String(event.data);
           const packet = JSON.parse(rawText) as { stream?: string; data?: Record<string, unknown> };
@@ -144,7 +191,7 @@ export class MarketStream extends EventEmitter {
             if (Number.isFinite(price) && price > 0) {
               this.lastPrice = price;
               this.lastTickAt = eventTime;
-              const tick: LiveTickEvent = { symbol: this.symbol, price, eventTime };
+              const tick: LiveTickEvent = { symbol: connSymbol, price, eventTime };
               this.emit('tick', tick);
             }
           } else if (payload.e === 'kline' && payload.k && typeof payload.k === 'object') {
@@ -164,8 +211,8 @@ export class MarketStream extends EventEmitter {
               this.lastTickAt = Date.now();
               this.latestFormingCandle = isClosed ? null : candle;
               const klineEvent: LiveKlineEvent = {
-                symbol: this.symbol,
-                timeframe: this.timeframe,
+                symbol: connSymbol,
+                timeframe: connTimeframe,
                 candle,
                 isClosed,
               };

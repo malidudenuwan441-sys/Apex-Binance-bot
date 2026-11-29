@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Calendar, ExternalLink, Newspaper, Pause, Play, RefreshCw, RotateCcw, Square, Trash2, XCircle, Zap } from 'lucide-react';
 import { computeProfitLock } from '../bot/profitLock.ts';
-import type { ExitReason, MarketRegime, StatusResponse } from '../types';
+import type { CandleTimeframe, ExitReason, MarketRegime, StatusResponse } from '../types';
 import { LiveCandlestickChart } from './LiveCandlestickChart';
 
 interface OverviewPanelProps {
@@ -12,10 +12,12 @@ interface OverviewPanelProps {
   onTogglePause: () => Promise<void>;
   onReset: () => Promise<void>;
   onClearHistory: () => Promise<void>;
+  onResetRiskGuard: () => Promise<void>;
   onResume: () => Promise<void>;
   onManualClose: () => Promise<void>;
   onUpdateConfig: (patch: {
     symbol?: string;
+    timeframe?: CandleTimeframe;
     quoteAmountUsdt?: number;
     leverage?: number;
     autoRotateCoins?: boolean;
@@ -106,6 +108,15 @@ function formatRegimeLabel(regime: MarketRegime): { text: string; tone: string }
   }
 }
 
+const TIMEFRAME_OPTIONS: CandleTimeframe[] = ['1m', '3m', '5m', '15m', '30m', '1h', '4h'];
+
+function getMacroTfLabel(primary: CandleTimeframe): CandleTimeframe {
+  if (primary === '1m') return '5m';
+  if (primary === '3m' || primary === '5m') return '15m';
+  if (primary === '15m' || primary === '30m') return '1h';
+  return '4h';
+}
+
 export function OverviewPanel({
   status,
   actionBanner,
@@ -114,6 +125,7 @@ export function OverviewPanel({
   onTogglePause,
   onReset,
   onClearHistory,
+  onResetRiskGuard,
   onResume,
   onManualClose,
   onUpdateConfig,
@@ -270,7 +282,7 @@ export function OverviewPanel({
                 {engineHeadline}
               </h2>
               <span className="text-xs font-mono text-slate-500">
-                {state.symbol} · Auto {state.timeframe}+{indicator?.macroTimeframe || '15m'} ·{' '}
+                {state.symbol} · Auto {state.timeframe}+{indicator?.macroTimeframe || getMacroTfLabel(state.timeframe)} ·{' '}
                 {state.marketType === 'FUTURES' ? `Futures ${state.leverage}x` : 'Spot'} ({environment.executionMode}) ·{' '}
                 <span className={market.streamConnected ? 'text-emerald-700 font-semibold' : 'text-amber-700'}>
                   {market.streamConnected ? 'LIVE WS 0ms' : 'Syncing'}
@@ -461,6 +473,38 @@ export function OverviewPanel({
                     Auto-Switch Coins: {autoRotate ? 'ON' : 'OFF'}
                   </button>
                 </div>
+              </div>
+
+              {/* 1-Click Strategy Timeframe Switcher Row */}
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[11px] font-medium text-slate-500 whitespace-nowrap">Timeframe</span>
+                <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                  {TIMEFRAME_OPTIONS.map((tf) => {
+                    const active = tf === state.timeframe;
+                    return (
+                      <button
+                        key={tf}
+                        type="button"
+                        disabled={actionLoading}
+                        onClick={() => {
+                          if (!active) {
+                            void onUpdateConfig({ timeframe: tf });
+                          }
+                        }}
+                        className={`px-2.5 py-1 text-xs font-mono font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50 ${
+                          active
+                            ? 'bg-slate-900 text-white shadow-sm'
+                            : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
+                        }`}
+                      >
+                        {tf}
+                      </button>
+                    );
+                  })}
+                </div>
+                <span className="text-[11px] text-slate-500 font-mono">
+                  Macro: {indicator?.macroTimeframe || getMacroTfLabel(state.timeframe)}
+                </span>
               </div>
 
               {/* Margin, Leverage & Trade Dollar Size Controls */}
@@ -768,7 +812,28 @@ export function OverviewPanel({
         </div>
 
         <div className="p-5">
-          <div className="text-xs font-medium text-slate-500">Autonomous Risk Guard</div>
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs font-medium text-slate-500">Autonomous Risk Guard</div>
+            <button
+              type="button"
+              disabled={
+                actionLoading ||
+                (state.consecutiveLosses === 0 &&
+                  Math.abs(state.dailyRealizedPnlUsdt ?? 0) < 0.0001 &&
+                  !(
+                    state.paused &&
+                    state.pauseReason &&
+                    /consecutive losing trades|Daily max loss/i.test(state.pauseReason)
+                  ))
+              }
+              onClick={() => void onResetRiskGuard()}
+              title="Reset consecutive losses and today's realized PnL guard"
+              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 border border-slate-200 disabled:opacity-40 disabled:cursor-not-allowed rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <RotateCcw className="w-3 h-3" />
+              Reset
+            </button>
+          </div>
           <div
             className={`mt-2 text-xl font-semibold font-mono tabular-nums ${
               (state.dailyRealizedPnlUsdt ?? 0) <= -(state.maxDailyLossUsdt ?? 3) ||
@@ -977,10 +1042,10 @@ export function OverviewPanel({
         <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              Autonomous Quant Engine ({state.timeframe} + {indicator?.macroTimeframe || '15m'} Trend · {state.symbol})
+              Autonomous Quant Engine ({state.timeframe} + {indicator?.macroTimeframe || getMacroTfLabel(state.timeframe)} Trend · {state.symbol})
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Inspects up to 420 historical candles (ADX, Volume, Support/Resistance, EMA20/50/200, {indicator?.macroTimeframe || '15m'} macro &amp; walk-forward backtest)
+              Inspects up to 420 historical candles (ADX, Volume, Support/Resistance, EMA20/50/200, {indicator?.macroTimeframe || getMacroTfLabel(state.timeframe)} macro &amp; walk-forward backtest)
             </p>
           </div>
           {regimeMeta && (

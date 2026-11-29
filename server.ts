@@ -437,6 +437,16 @@ async function createApp(): Promise<express.Express> {
     }
   });
 
+  app.post('/api/bot/reset-risk-guard', requireAdminAuth, async (_req: Request, res: Response) => {
+    try {
+      const state = await engine.resetRiskGuard();
+      res.json({ ok: true, state });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to reset autonomous risk guard';
+      res.status(400).json({ ok: false, error: msg });
+    }
+  });
+
   app.post('/api/resume', requireAdminAuth, async (req: Request, res: Response) => {
     const resetLossCounter = req.body?.resetLossCounter !== false;
     const state = await engine.resumeBot(resetLossCounter);

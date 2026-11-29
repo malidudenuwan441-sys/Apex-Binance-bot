@@ -609,6 +609,67 @@ export class BinanceClient {
     };
   }
 
+  private async sleep(ms: number): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  private async settleFuturesOrder(
+    symbol: string,
+    initialOrder: BinanceFuturesOrderResponse,
+    targetQty: number,
+    fallbackPrice: number
+  ): Promise<{
+    order: BinanceFuturesOrderResponse;
+    executedQty: number;
+    avgPrice: number;
+    cumQuote: number;
+  }> {
+    const cleanSymbol = symbol.trim().toUpperCase();
+    let order = initialOrder;
+    const isTerminal = (st: string): boolean => st === 'FILLED' || st === 'CANCELED' || st === 'EXPIRED' || st === 'REJECTED';
+
+    const delays = [150, 250, 400, 600];
+    for (const delayMs of delays) {
+      const qtyNow = Number(order.executedQty) || 0;
+      const avgNow = Number(order.avgPrice) || 0;
+      const done =
+        (order.status === 'FILLED' && qtyNow > 0 && (avgNow > 0 || Number(order.cumQuote) > 0)) ||
+        (qtyNow >= targetQty * 0.999 && avgNow > 0);
+      if (done || (isTerminal(order.status) && order.status !== 'FILLED')) {
+        break;
+      }
+      await this.sleep(delayMs);
+      try {
+        order = await this.fetchSignedJson<BinanceFuturesOrderResponse>(
+          'GET',
+          '/fapi/v1/order',
+          { symbol: cleanSymbol, orderId: String(order.orderId) },
+          'FUTURES'
+        );
+      } catch {
+        break;
+      }
+    }
+
+    const executedQty = Number(order.executedQty) || 0;
+    if (!Number.isFinite(executedQty) || executedQty <= 0) {
+      throw new Error(
+        `Binance Futures order ${order.orderId} (${cleanSymbol}) returned zero executedQty (status=${order.status})`
+      );
+    }
+
+    const rawAvg = Number(order.avgPrice) || 0;
+    const rawCum = Number(order.cumQuote) || 0;
+    const avgPrice = rawAvg > 0 ? rawAvg : rawCum > 0 ? rawCum / executedQty : fallbackPrice;
+    const expectedQuote = executedQty * avgPrice;
+    const cumQuote =
+      rawCum > 0 && expectedQuote > 0 && Math.abs(rawCum - expectedQuote) <= expectedQuote * 0.05
+        ? rawCum
+        : Number(expectedQuote.toFixed(4));
+
+    return { order, executedQty, avgPrice, cumQuote };
+  }
+
   async setFuturesLeverage(symbol: string, leverage: number): Promise<void> {
     await this.fetchSignedJson(
       'POST',
@@ -617,6 +678,68 @@ export class BinanceClient {
         symbol: symbol.trim().toUpperCase(),
         leverage: Math.max(1, Math.min(20, Math.floor(leverage))),
       },
+      'FUTURES'
+    );
+  }
+
+  async getFuturesPosition(symbol: string): Promise<{
+    symbol: string;
+    positionAmt: number;
+    entryPrice: number;
+    markPrice: number;
+    unrealizedProfit: number;
+  } | null> {
+    if (!this.hasCredentials('FUTURES')) {
+      return null;
+    }
+    const cleanSymbol = symbol.trim().toUpperCase();
+    try {
+      const rows = await this.fetchSignedJson<
+        Array<{
+          symbol?: string;
+          positionSide?: string;
+          positionAmt?: string;
+          entryPrice?: string;
+          markPrice?: string;
+          unRealizedProfit?: string;
+        }>
+      >('GET', '/fapi/v2/positionRisk', { symbol: cleanSymbol }, 'FUTURES');
+
+      const list = Array.isArray(rows) ? rows : [];
+      const row =
+        list.find((r) => r.symbol === cleanSymbol && (!r.positionSide || r.positionSide === 'BOTH')) ||
+        list.find((r) => r.symbol === cleanSymbol);
+
+      if (!row) {
+        return {
+          symbol: cleanSymbol,
+          positionAmt: 0,
+          entryPrice: 0,
+          markPrice: 0,
+          unrealizedProfit: 0,
+        };
+      }
+
+      return {
+        symbol: cleanSymbol,
+        positionAmt: Number(row.positionAmt) || 0,
+        entryPrice: Number(row.entryPrice) || 0,
+        markPrice: Number(row.markPrice) || 0,
+        unrealizedProfit: Number(row.unRealizedProfit) || 0,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async cancelAllFuturesOpenOrders(symbol: string): Promise<void> {
+    if (!this.hasCredentials('FUTURES')) {
+      return;
+    }
+    await this.fetchSignedJson(
+      'DELETE',
+      '/fapi/v1/allOpenOrders',
+      { symbol: symbol.trim().toUpperCase() },
       'FUTURES'
     );
   }
@@ -675,7 +798,7 @@ export class BinanceClient {
 
     await this.setFuturesLeverage(cleanSymbol, leverage);
 
-    const order = await this.fetchSignedJson<BinanceFuturesOrderResponse>(
+    const rawOrder = await this.fetchSignedJson<BinanceFuturesOrderResponse>(
       'POST',
       '/fapi/v1/order',
       {
@@ -688,9 +811,12 @@ export class BinanceClient {
       'FUTURES'
     );
 
-    const executedQty = Number(order.executedQty) || roundedQty;
-    const avgPrice = Number(order.avgPrice) > 0 ? Number(order.avgPrice) : livePrice;
-    const cumQuote = Number(order.cumQuote) > 0 ? Number(order.cumQuote) : Number((executedQty * avgPrice).toFixed(4));
+    const { order, executedQty, avgPrice, cumQuote } = await this.settleFuturesOrder(
+      cleanSymbol,
+      rawOrder,
+      roundedQty,
+      livePrice
+    );
 
     return {
       orderId: String(order.orderId),
@@ -737,7 +863,7 @@ export class BinanceClient {
       };
     }
 
-    const order = await this.fetchSignedJson<BinanceFuturesOrderResponse>(
+    const rawOrder = await this.fetchSignedJson<BinanceFuturesOrderResponse>(
       'POST',
       '/fapi/v1/order',
       {
@@ -751,9 +877,12 @@ export class BinanceClient {
       'FUTURES'
     );
 
-    const executedQty = Number(order.executedQty) || roundedQty;
-    const avgPrice = Number(order.avgPrice) > 0 ? Number(order.avgPrice) : livePrice;
-    const cumQuote = Number(order.cumQuote) > 0 ? Number(order.cumQuote) : Number((executedQty * avgPrice).toFixed(4));
+    const { order, executedQty, avgPrice, cumQuote } = await this.settleFuturesOrder(
+      cleanSymbol,
+      rawOrder,
+      roundedQty,
+      livePrice
+    );
 
     return {
       orderId: String(order.orderId),
@@ -857,11 +986,16 @@ export class BinanceClient {
       },
       'FUTURES'
     );
+    const executedQty = Number(order.executedQty) || 0;
+    const rawCum = Number(order.cumQuote) || 0;
+    const rawAvg = Number(order.avgPrice) || 0;
+    const avgPrice = rawAvg > 0 ? rawAvg : rawCum > 0 && executedQty > 0 ? rawCum / executedQty : 0;
+    const cumQuote = rawCum > 0 ? rawCum : executedQty > 0 && avgPrice > 0 ? Number((executedQty * avgPrice).toFixed(4)) : 0;
     return {
       status: order.status,
-      executedQty: Number(order.executedQty) || 0,
-      avgPrice: Number(order.avgPrice) || 0,
-      cumQuote: Number(order.cumQuote) || 0,
+      executedQty,
+      avgPrice,
+      cumQuote,
       updateTime: Number(order.updateTime) || Date.now(),
     };
   }
