@@ -421,8 +421,8 @@ class NewsEventService {
     });
 
     const isPostEventWindow = snap.windowMode === 'POST_EVENT_BREAKOUT';
-    const minVolSpike = isPostEventWindow ? 2.2 : breakingNewsBias ? 2.4 : 2.9;
-    const minMovePct = isPostEventWindow ? 0.22 : 0.28;
+    const minVolSpike = isPostEventWindow ? 2.1 : breakingNewsBias ? 2.3 : 2.7;
+    const minMovePct = isPostEventWindow ? 0.2 : 0.24;
 
     let signal: SignalAction | null = null;
     let triggerType: EventSpikeSignal['triggerType'] = 'NONE';
@@ -433,20 +433,22 @@ class NewsEventService {
       note = `Pre-event wick guard (${snap.activeEventTitle} in ${snap.activeEventDeltaMins}m)`;
     } else {
       // Case 1: Clean 1m Volume + Taker Aggression Surge (not an exhaustion wick)
-      const cleanBullBody = movePct >= minMovePct && bodyRatio >= 0.52 && upperWick <= body * 0.45;
-      const cleanBearBody = movePct <= -minMovePct && bodyRatio >= 0.52 && lowerWick <= body * 0.45;
+      const cleanBullBody = movePct >= minMovePct && bodyRatio >= 0.5 && upperWick <= body * 0.45;
+      const cleanBearBody = movePct <= -minMovePct && bodyRatio >= 0.5 && lowerWick <= body * 0.45;
+      const heavyBullSweep = volRatio >= 3.2 && movePct >= 0.14 && bodyRatio >= 0.52 && upperWick <= body * 0.45 && taker >= 1.25;
+      const heavyBearSweep = volRatio >= 3.2 && movePct <= -0.14 && bodyRatio >= 0.52 && lowerWick <= body * 0.45 && taker <= 0.78;
 
       const bullTakerOk = taker >= 1.08 || (breakingNewsBias?.sentiment === 'BULLISH' && taker >= 1.0);
       const bearTakerOk = taker <= 0.92 || (breakingNewsBias?.sentiment === 'BEARISH' && taker <= 1.0);
 
       // Avoid entering right into an extreme spike (> 2.2% in 1 minute usually snaps back)
       if (Math.abs(movePct) <= 2.2) {
-        if (volRatio >= minVolSpike && cleanBullBody && bullTakerOk) {
+        if ((volRatio >= minVolSpike && cleanBullBody && bullTakerOk) || heavyBullSweep) {
           signal = 'BUY';
           triggerType = isPostEventWindow ? 'POST_EVENT_BREAKOUT' : breakingNewsBias ? 'BREAKING_NEWS' : 'VOLUME_SURGE';
           score = Math.min(98, Math.round(72 + Math.min(16, volRatio * 3) + (breakingNewsBias ? 8 : 0)));
           note = `Event Surge LONG (${triggerType.replace(/_/g, ' ')}) · 1m Vol ${volRatio}x · +${movePct.toFixed(2)}% · Taker ${taker}x`;
-        } else if (volRatio >= minVolSpike && cleanBearBody && bearTakerOk) {
+        } else if ((volRatio >= minVolSpike && cleanBearBody && bearTakerOk) || heavyBearSweep) {
           signal = 'SELL';
           triggerType = isPostEventWindow ? 'POST_EVENT_BREAKOUT' : breakingNewsBias ? 'BREAKING_NEWS' : 'VOLUME_SURGE';
           score = Math.min(98, Math.round(72 + Math.min(16, volRatio * 3) + (breakingNewsBias ? 8 : 0)));
@@ -471,28 +473,31 @@ class NewsEventService {
         }
 
         // Case 3: 2-Minute Momentum Cascade (2 consecutive 1m bars pushing with >= 2.0x avg volume and holding near extreme)
-        if (!signal && avg2mVolRatio >= 2.0 && Math.abs(move2mPct) >= 0.36 && Math.abs(move2mPct) <= 2.4) {
+        const cascadeMoveOk = Math.abs(move2mPct) >= 0.36 || (avg2mVolRatio >= 2.2 && Math.abs(move2mPct) >= 0.28);
+        if (!signal && avg2mVolRatio >= 2.0 && cascadeMoveOk && Math.abs(move2mPct) <= 2.4) {
           const high2m = Math.max(prevClosed.high, lastClosed.high);
           const low2m = Math.min(prevClosed.low, lastClosed.low);
           const range2m = Math.max(1e-9, high2m - low2m);
           const closePos2m = (lastClosed.close - low2m) / range2m;
+          const strongTakerRequired = Math.abs(move2mPct) < 0.36 ? 1.15 : 1.05;
+          const strongBearTakerRequired = Math.abs(move2mPct) < 0.36 ? 0.85 : 0.95;
           if (
-            move2mPct >= 0.36 &&
+            move2mPct > 0 &&
             prevClosed.close > prevClosed.open &&
             lastClosed.close > lastClosed.open &&
             closePos2m >= 0.7 &&
-            taker >= 1.05
+            taker >= strongTakerRequired
           ) {
             signal = 'BUY';
             triggerType = 'VOLUME_SURGE';
             score = Math.min(92, Math.round(76 + Math.min(10, avg2mVolRatio * 2.5)));
             note = `2m Momentum Surge LONG · 2m +${move2mPct.toFixed(2)}% · AvgVol ${avg2mVolRatio}x · Taker ${taker}x`;
           } else if (
-            move2mPct <= -0.36 &&
+            move2mPct < 0 &&
             prevClosed.close < prevClosed.open &&
             lastClosed.close < lastClosed.open &&
             closePos2m <= 0.3 &&
-            taker <= 0.95
+            taker <= strongBearTakerRequired
           ) {
             signal = 'SELL';
             triggerType = 'VOLUME_SURGE';

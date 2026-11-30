@@ -378,7 +378,7 @@ export class TradingEngine extends EventEmitter {
 
     const volRatio = snapshot.volumeRatio ?? 1;
     const adxVal = snapshot.adx ?? 0;
-    if (snapshot.atrPercent < 0.145 || volRatio < 0.9 || adxVal < 18 || (snapshot.signalScore ?? 0) < 64) {
+    if (snapshot.atrPercent < 0.145 || volRatio < 0.85 || adxVal < 17) {
       return;
     }
 
@@ -421,7 +421,7 @@ export class TradingEngine extends EventEmitter {
       return;
     }
 
-    const minRoomPct = Math.max(0.3, snapshot.atrPercent * 1.0);
+    const minRoomPct = Math.max(0.28, snapshot.atrPercent * 0.9);
     const roomToResPct =
       snapshot.resistanceLevel !== null && snapshot.resistanceLevel !== undefined && livePriceRef > 0
         ? ((snapshot.resistanceLevel - livePriceRef) / livePriceRef) * 100
@@ -431,17 +431,23 @@ export class TradingEngine extends EventEmitter {
         ? ((livePriceRef - snapshot.supportLevel) / livePriceRef) * 100
         : 99;
 
-    const hasLongRoom = roomToResPct >= minRoomPct || volRatio >= 1.5;
-    const hasShortRoom = roomToSupPct >= minRoomPct || volRatio >= 1.5;
+    const hasLongRoom = roomToResPct >= minRoomPct || volRatio >= 1.45;
+    const hasShortRoom = roomToSupPct >= minRoomPct || volRatio >= 1.45;
 
     // Require BOTH TradingView AND live Binance Taker Flow / Consensus to agree — never fight flow!
     const bullFlowConfirmed =
       ext.bias === 'BULLISH' && ext.takerBuySellRatio >= 1.08 && ext.consensusScore >= 10;
     const bearFlowConfirmed =
       ext.bias === 'BEARISH' && ext.takerBuySellRatio <= 0.92 && ext.consensusScore <= -10;
+    const strongBullFlow =
+      ext.bias === 'BULLISH' && ext.takerBuySellRatio >= 1.25 && ext.consensusScore >= 25;
+    const strongBearFlow =
+      ext.bias === 'BEARISH' && ext.takerBuySellRatio <= 0.78 && ext.consensusScore <= -25;
 
     const isStrongTvBuy = tv.rating5m === 'STRONG_BUY' && (tv.rating15m === 'BUY' || tv.rating15m === 'STRONG_BUY');
+    const isDoubleStrongTvBuy = tv.rating5m === 'STRONG_BUY' && tv.rating15m === 'STRONG_BUY';
     const isStrongTvSell = tv.rating5m === 'STRONG_SELL' && (tv.rating15m === 'SELL' || tv.rating15m === 'STRONG_SELL');
+    const isDoubleStrongTvSell = tv.rating5m === 'STRONG_SELL' && tv.rating15m === 'STRONG_SELL';
 
     const liveBrokenUp =
       snapshot.formingClosePrice !== null &&
@@ -452,45 +458,78 @@ export class TradingEngine extends EventEmitter {
       snapshot.formingClosePrice < snapshot.emaFast &&
       snapshot.formingClosePrice < snapshot.emaSlow;
 
-    const nonExhaustion = volRatio < 3.0 || (adxVal >= 24 && formingMovePct >= 0.14);
+    const liveEmaReclaimUp =
+      snapshot.formingClosePrice !== null &&
+      snapshot.formingClosePrice > snapshot.emaFast &&
+      snapshot.formingClosePrice >= snapshot.emaSlow * 0.9985;
+    const liveEmaReclaimDown =
+      snapshot.formingClosePrice !== null &&
+      snapshot.formingClosePrice < snapshot.emaFast &&
+      snapshot.formingClosePrice <= snapshot.emaSlow * 1.0015;
+
+    const nonExhaustion = volRatio < 3.8 || (adxVal >= 22 && formingMovePct >= 0.08);
     const rsiUpper = adxVal >= 20 ? 74 : 65;
     const rsiLower = adxVal >= 20 ? 25 : 35;
 
-    if (
+    const trendLongOk =
       isStrongTvBuy &&
       bullFlowConfirmed &&
+      (snapshot.signalScore ?? 0) >= 62 &&
       snapshot.macroTrend === 'BULLISH' &&
       snapshot.regime === 'TRENDING_UP' &&
+      liveBrokenUp;
+
+    const breakoutLongOk =
+      isDoubleStrongTvBuy &&
+      strongBullFlow &&
+      snapshot.macroTrend !== 'BEARISH' &&
+      liveEmaReclaimUp &&
+      formingMovePct >= 0.08 &&
+      snapshot.rsi >= 42;
+
+    if (
+      (trendLongOk || breakoutLongOk) &&
       snapshot.formingZone === 'GREEN' &&
       formingUp &&
-      liveBrokenUp &&
       formingMovePct < maxSingleCandleMovePct &&
       snapshot.rsi <= rsiUpper &&
       hasLongRoom &&
       nonExhaustion
     ) {
       snapshot.liveSignal = 'BUY';
-      snapshot.signalScore = Math.max(snapshot.signalScore ?? 0, 84);
-      snapshot.decisionNote = `Consensus LONG (${tv.rating5m.replace('_', ' ')} + ${snapshot.macroTimeframe} ${snapshot.macroTrend} + Taker ${ext.takerBuySellRatio}x · Score ${snapshot.signalScore}/100).`;
+      snapshot.signalScore = Math.max(snapshot.signalScore ?? 0, breakoutLongOk && !trendLongOk ? 82 : 84);
+      snapshot.decisionNote = `Consensus LONG (${tv.rating5m.replace('_', ' ')} + TV15m ${tv.rating15m.replace('_', ' ')} + Taker ${ext.takerBuySellRatio}x · Score ${snapshot.signalScore}/100).`;
       return;
     }
 
-    if (
+    const trendShortOk =
       isStrongTvSell &&
       bearFlowConfirmed &&
+      (snapshot.signalScore ?? 0) >= 62 &&
       snapshot.macroTrend === 'BEARISH' &&
       snapshot.regime === 'TRENDING_DOWN' &&
+      liveBrokenDown;
+
+    const breakoutShortOk =
+      isDoubleStrongTvSell &&
+      strongBearFlow &&
+      snapshot.macroTrend !== 'BULLISH' &&
+      liveEmaReclaimDown &&
+      formingMovePct >= 0.08 &&
+      snapshot.rsi <= 58;
+
+    if (
+      (trendShortOk || breakoutShortOk) &&
       snapshot.formingZone === 'RED' &&
       formingDown &&
-      liveBrokenDown &&
       formingMovePct < maxSingleCandleMovePct &&
       snapshot.rsi >= rsiLower &&
       hasShortRoom &&
       nonExhaustion
     ) {
       snapshot.liveSignal = 'SELL';
-      snapshot.signalScore = Math.max(snapshot.signalScore ?? 0, 84);
-      snapshot.decisionNote = `Consensus SHORT (${tv.rating5m.replace('_', ' ')} + ${snapshot.macroTimeframe} ${snapshot.macroTrend} + Taker ${ext.takerBuySellRatio}x · Score ${snapshot.signalScore}/100).`;
+      snapshot.signalScore = Math.max(snapshot.signalScore ?? 0, breakoutShortOk && !trendShortOk ? 82 : 84);
+      snapshot.decisionNote = `Consensus SHORT (${tv.rating5m.replace('_', ' ')} + TV15m ${tv.rating15m.replace('_', ' ')} + Taker ${ext.takerBuySellRatio}x · Score ${snapshot.signalScore}/100).`;
     }
   }
 
