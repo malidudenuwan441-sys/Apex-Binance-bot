@@ -321,7 +321,9 @@ export class BinanceClient {
   async getKlines(
     symbol: string,
     interval: string,
-    limit = 100
+    limit = 100,
+    marketType: 'SPOT' | 'FUTURES' = 'SPOT',
+    paperDryRun = false
   ): Promise<
     Array<{
       openTime: number;
@@ -335,9 +337,36 @@ export class BinanceClient {
   > {
     const cleanSymbol = symbol.trim().toUpperCase();
     const safeLimit = Math.max(50, Math.min(500, Math.floor(limit)));
-    const raw = await this.fetchPublicJson<Array<Array<string | number>>>(
-      `/api/v3/klines?symbol=${encodeURIComponent(cleanSymbol)}&interval=${encodeURIComponent(interval)}&limit=${safeLimit}`
-    );
+    let raw: Array<Array<string | number>> | null = null;
+
+    if (marketType === 'FUTURES') {
+      const execMode = this.getExecutionMode(paperDryRun, 'FUTURES');
+      const futuresHost = execMode === 'TESTNET' ? this.getFuturesBaseUrl() : 'https://fapi.binance.com';
+      const futuresUrl = `${futuresHost}/fapi/v1/klines?symbol=${encodeURIComponent(cleanSymbol)}&interval=${encodeURIComponent(interval)}&limit=${safeLimit}`;
+      try {
+        const res = await fetch(futuresUrl, {
+          method: 'GET',
+          signal: AbortSignal.timeout(8000),
+        });
+        if (res.ok) {
+          raw = (await res.json()) as Array<Array<string | number>>;
+        } else if (execMode === 'TESTNET') {
+          const errText = await res.text();
+          throw new Error(`Binance Futures Testnet klines error (${res.status}): ${errText}`);
+        }
+      } catch (err) {
+        if (execMode === 'TESTNET') {
+          throw err;
+        }
+        // Live/Paper Futures falls back to Spot market-data mirror if fapi.binance.com is geo-blocked
+      }
+    }
+
+    if (!raw) {
+      raw = await this.fetchPublicJson<Array<Array<string | number>>>(
+        `/api/v3/klines?symbol=${encodeURIComponent(cleanSymbol)}&interval=${encodeURIComponent(interval)}&limit=${safeLimit}`
+      );
+    }
 
     return raw.map((row) => ({
       openTime: Number(row[0]),
@@ -350,11 +379,12 @@ export class BinanceClient {
     }));
   }
 
-  async getFuturesTickerPrice(symbol: string): Promise<number> {
+  async getFuturesTickerPrice(symbol: string, paperDryRun = false): Promise<number> {
     const cleanSymbol = symbol.trim().toUpperCase();
+    const futuresHost = paperDryRun ? 'https://fapi.binance.com' : this.getFuturesBaseUrl();
     try {
       const res = await fetch(
-        `${this.getFuturesBaseUrl()}/fapi/v1/ticker/price?symbol=${encodeURIComponent(cleanSymbol)}`,
+        `${futuresHost}/fapi/v1/ticker/price?symbol=${encodeURIComponent(cleanSymbol)}`,
         { method: 'GET', signal: AbortSignal.timeout(6000) }
       );
       if (res.ok) {

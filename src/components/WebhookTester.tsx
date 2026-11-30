@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Check, Copy, Send } from 'lucide-react';
 import type { StatusResponse } from '../types';
 
@@ -15,6 +15,10 @@ export function WebhookTester({ token, status, onSignalComplete }: WebhookTester
   const [responseJson, setResponseJson] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSymbol(status.state.symbol);
+  }, [status.state.symbol]);
 
   const webhookUrl =
     typeof window !== 'undefined' ? `${window.location.origin}/webhook` : 'https://your-vps-domain/webhook';

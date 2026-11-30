@@ -157,6 +157,12 @@ export function OverviewPanel({
   }, [state.symbol, state.marketType, state.quoteAmountUsdt, state.leverage, state.maxDailyLossUsdt]);
 
   useEffect(() => {
+    if (!state.inPosition) {
+      setConfirmClose(false);
+    }
+  }, [state.inPosition]);
+
+  useEffect(() => {
     const timer = setInterval(() => setNowMs(Date.now()), 250);
     return () => clearInterval(timer);
   }, []);

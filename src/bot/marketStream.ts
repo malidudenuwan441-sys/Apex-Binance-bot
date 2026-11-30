@@ -43,10 +43,12 @@ export class MarketStream extends EventEmitter {
   private executionMode: ExecutionMode = 'TESTNET';
   private hostIndex = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private watchdogTimer: ReturnType<typeof setInterval> | null = null;
   private stopped = false;
   private connected = false;
   private lastPrice: number | null = null;
   private lastTickAt: number | null = null;
+  private lastPacketAt = 0;
   private latestFormingCandle: KlineCandle | null = null;
 
   private getWsHosts(): string[] {
@@ -68,6 +70,7 @@ export class MarketStream extends EventEmitter {
     this.marketType = marketType;
     this.executionMode = executionMode;
     this.hostIndex = 0;
+    this.startWatchdog();
     this.connect();
   }
 
@@ -107,7 +110,32 @@ export class MarketStream extends EventEmitter {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+    if (this.watchdogTimer) {
+      clearInterval(this.watchdogTimer);
+      this.watchdogTimer = null;
+    }
     this.cleanupSocket();
+  }
+
+  private startWatchdog(): void {
+    if (this.watchdogTimer) {
+      clearInterval(this.watchdogTimer);
+    }
+    this.watchdogTimer = setInterval(() => {
+      if (this.stopped || !this.connected || this.lastPacketAt <= 0) {
+        return;
+      }
+      if (Date.now() - this.lastPacketAt > 25_000) {
+        botLogger.warn(
+          'SYSTEM',
+          `Live WebSocket stream stalled (>25s silent on ${this.symbol}); forcing reconnect.`
+        );
+        this.cleanupSocket();
+        this.emit('status', { connected: false });
+        this.scheduleReconnect();
+      }
+    }, 10_000);
+    this.watchdogTimer.unref?.();
   }
 
   isConnected(): boolean {
@@ -170,6 +198,7 @@ export class MarketStream extends EventEmitter {
       ws.addEventListener('open', () => {
         if (this.ws !== ws || connSymbol !== this.symbol) return;
         this.connected = true;
+        this.lastPacketAt = Date.now();
         this.emit('status', { connected: true });
         botLogger.info(
           'SYSTEM',
@@ -179,6 +208,7 @@ export class MarketStream extends EventEmitter {
 
       ws.addEventListener('message', (event) => {
         if (this.ws !== ws || connSymbol !== this.symbol) return;
+        this.lastPacketAt = Date.now();
         try {
           const rawText = typeof event.data === 'string' ? event.data : String(event.data);
           const packet = JSON.parse(rawText) as { stream?: string; data?: Record<string, unknown> };

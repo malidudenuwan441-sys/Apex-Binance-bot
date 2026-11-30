@@ -9,4 +9,5 @@ coverage/
 state.json
 state.json.tmp
 .auth.json
+.auth.json.tmp
 logs/

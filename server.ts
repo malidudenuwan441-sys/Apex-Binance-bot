@@ -5,6 +5,7 @@ import path from 'node:path';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import { binanceClient } from './src/bot/binanceClient.ts';
+import { BruteForceGuard, getClientIp, sleepAuthDelay } from './src/bot/authSecurity.ts';
 import { botLogger } from './src/bot/logger.ts';
 import {
   claimAdminPasscode,
@@ -14,6 +15,22 @@ import {
 import { TradingEngine } from './src/bot/tradingEngine.ts';
 import type { ConfigUpdatePayload } from './src/bot/tradingEngine.ts';
 import type { WebhookPayload } from './src/bot/types.ts';
+
+const authBruteGuard = new BruteForceGuard({
+  maxFailures: 5,
+  failureWindowMs: 15 * 60_000,
+  burstLimit: 15,
+  burstWindowMs: 60_000,
+  enableGlobalShield: true,
+});
+
+const webhookBruteGuard = new BruteForceGuard({
+  maxFailures: 10,
+  failureWindowMs: 10 * 60_000,
+  burstLimit: 30,
+  burstWindowMs: 60_000,
+  enableGlobalShield: false,
+});
 
 const PORT = Number(process.env.PORT) || 3000;
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
@@ -105,6 +122,15 @@ function requireAdminAuth(req: Request, res: Response, next: NextFunction): void
 async function createApp(): Promise<express.Express> {
   const app = express();
   app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    if (req.path.startsWith('/api/')) {
+      res.setHeader('Cache-Control', 'no-store');
+    }
+    next();
+  });
   app.use(express.json({ limit: '64kb' }));
 
   // Public health endpoint for PM2 / Oracle Cloud load balancer / uptime probes
@@ -128,12 +154,24 @@ async function createApp(): Promise<express.Express> {
 
   // TradingView Alert Webhook Endpoint
   app.post('/webhook', async (req: Request, res: Response) => {
+    const clientIp = getClientIp(req);
+    const guard = webhookBruteGuard.checkAllowed(clientIp, false);
+    if (!guard.allowed) {
+      res.setHeader('Retry-After', String(guard.retryAfterSeconds));
+      res.status(429).json({ ok: false, error: guard.reason, retryAfterSeconds: guard.retryAfterSeconds });
+      return;
+    }
+
     const auth = verifyWebhookSecret(req);
     if (!auth.ok) {
-      botLogger.warn('WEBHOOK', `Rejected webhook request from ${req.ip}: ${auth.error}`);
+      if (auth.status === 401) {
+        webhookBruteGuard.recordFailure(clientIp, false);
+      }
+      botLogger.warn('WEBHOOK', `Rejected webhook request from ${clientIp}: ${auth.error}`);
       res.status(auth.status).json({ ok: false, error: auth.error });
       return;
     }
+    webhookBruteGuard.recordSuccess(clientIp);
 
     try {
       const payload = (req.body || {}) as WebhookPayload;
@@ -151,11 +189,20 @@ async function createApp(): Promise<express.Express> {
   app.post('/resume', async (req: Request, res: Response) => {
     const hasBearer = verifySessionToken(extractBearer(req));
     if (!hasBearer) {
+      const clientIp = getClientIp(req);
+      const guard = webhookBruteGuard.checkAllowed(clientIp, false);
+      if (!guard.allowed) {
+        res.setHeader('Retry-After', String(guard.retryAfterSeconds));
+        res.status(429).json({ ok: false, error: guard.reason, retryAfterSeconds: guard.retryAfterSeconds });
+        return;
+      }
       const webhookAuth = verifyWebhookSecret(req);
       if (!webhookAuth.ok) {
+        webhookBruteGuard.recordFailure(clientIp, false);
         res.status(401).json({ ok: false, error: 'Provide a valid Bearer session token or webhook secret' });
         return;
       }
+      webhookBruteGuard.recordSuccess(clientIp);
     }
 
     const resetLossCounter = req.body?.resetLossCounter !== false;
@@ -171,13 +218,22 @@ async function createApp(): Promise<express.Express> {
     res.json({ configured, envControlled, authenticated });
   });
 
-  app.post('/api/auth/claim', (req: Request, res: Response) => {
+  app.post('/api/auth/claim', async (req: Request, res: Response) => {
+    const clientIp = getClientIp(req);
+    const guard = authBruteGuard.checkAllowed(clientIp, true);
+    if (!guard.allowed) {
+      res.setHeader('Retry-After', String(guard.retryAfterSeconds));
+      res.status(429).json({ error: guard.reason, retryAfterSeconds: guard.retryAfterSeconds });
+      return;
+    }
+
     if (isEnvPasscodeSet() || hasClaimedAdminPasscode()) {
       res.status(409).json({ error: 'Operator passcode is already configured' });
       return;
     }
     const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode.trim() : '';
     if (passcode.length < 8) {
+      await sleepAuthDelay(350);
       res.status(400).json({ error: 'Passcode must be at least 8 characters' });
       return;
     }
@@ -186,12 +242,21 @@ async function createApp(): Promise<express.Express> {
       res.status(409).json({ error: 'Operator passcode was already claimed' });
       return;
     }
+    authBruteGuard.recordSuccess(clientIp);
     const session = createSessionToken();
     botLogger.info('SYSTEM', 'Initial operator passcode claimed via dashboard setup');
     res.json({ ok: true, ...session });
   });
 
-  app.post('/api/auth/login', (req: Request, res: Response) => {
+  app.post('/api/auth/login', async (req: Request, res: Response) => {
+    const clientIp = getClientIp(req);
+    const guard = authBruteGuard.checkAllowed(clientIp, true);
+    if (!guard.allowed) {
+      res.setHeader('Retry-After', String(guard.retryAfterSeconds));
+      res.status(429).json({ error: guard.reason, retryAfterSeconds: guard.retryAfterSeconds });
+      return;
+    }
+
     const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode.trim() : '';
     if (!passcode) {
       res.status(400).json({ error: 'Passcode is required' });
@@ -209,10 +274,30 @@ async function createApp(): Promise<express.Express> {
     }
 
     if (!valid) {
-      res.status(401).json({ error: 'Incorrect passcode' });
+      await sleepAuthDelay(350);
+      const failure = authBruteGuard.recordFailure(clientIp, true);
+      botLogger.warn(
+        'SYSTEM',
+        failure.locked
+          ? `Blocked passcode login attempts from ${clientIp} for ${failure.retryAfterSeconds}s after repeated failures`
+          : `Failed passcode login attempt from ${clientIp} (${failure.remainingAttempts} left before lockout)`
+      );
+      if (failure.locked) {
+        res.setHeader('Retry-After', String(failure.retryAfterSeconds));
+        res.status(429).json({
+          error: `Too many wrong passcodes. Login locked for ${failure.retryAfterSeconds}s.`,
+          retryAfterSeconds: failure.retryAfterSeconds,
+        });
+        return;
+      }
+      res.status(401).json({
+        error: `Incorrect passcode (${failure.remainingAttempts} attempt${failure.remainingAttempts === 1 ? '' : 's'} remaining before temporary lock).`,
+        remainingAttempts: failure.remainingAttempts,
+      });
       return;
     }
 
+    authBruteGuard.recordSuccess(clientIp);
     const session = createSessionToken();
     res.json({ ok: true, ...session });
   });
@@ -229,7 +314,11 @@ async function createApp(): Promise<express.Express> {
       const [filters, indicator, fetchedPrice, fetchedWallet, news] = await Promise.all([
         binanceClient.getSymbolFilters(state.symbol, state.marketType),
         engine.refreshIndicatorPreview(),
-        livePrice === null ? binanceClient.getTickerPrice(state.symbol) : Promise.resolve(livePrice),
+        livePrice === null
+          ? state.marketType === 'FUTURES'
+            ? binanceClient.getFuturesTickerPrice(state.symbol, state.paperDryRun)
+            : binanceClient.getTickerPrice(state.symbol)
+          : Promise.resolve(livePrice),
         binanceClient.getWalletBalance(state.marketType, state.paperDryRun).catch(() => null),
         engine.getLiveNewsSnapshot().catch(() => null),
       ]);

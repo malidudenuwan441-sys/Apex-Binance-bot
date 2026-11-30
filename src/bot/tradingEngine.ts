@@ -154,6 +154,11 @@ export class TradingEngine extends EventEmitter {
         let nextCandles = candles;
         if (candles.length > 0 && this.indicatorSnapshot.formingCloseTime !== null) {
           const last = candles[candles.length - 1];
+          const prevClosed = candles.length >= 2 ? candles[candles.length - 2] : null;
+          const kFast = 2 / 21;
+          const kSlow = 2 / 51;
+          const anchorFast = prevClosed?.emaFast ?? last.emaFast;
+          const anchorSlow = prevClosed?.emaSlow ?? last.emaSlow;
           nextCandles = [
             ...candles.slice(0, -1),
             {
@@ -161,6 +166,14 @@ export class TradingEngine extends EventEmitter {
               high: Math.max(last.high, price),
               low: Math.min(last.low, price),
               close: price,
+              emaFast:
+                typeof anchorFast === 'number' && Number.isFinite(anchorFast)
+                  ? Number((price * kFast + anchorFast * (1 - kFast)).toFixed(4))
+                  : last.emaFast,
+              emaSlow:
+                typeof anchorSlow === 'number' && Number.isFinite(anchorSlow)
+                  ? Number((price * kSlow + anchorSlow * (1 - kSlow)).toFixed(4))
+                  : last.emaSlow,
             },
           ];
         }
@@ -198,12 +211,25 @@ export class TradingEngine extends EventEmitter {
         let nextCandles = candles;
         if (candles.length > 0) {
           const last = candles[candles.length - 1];
+          const prevClosed = candles.length >= 2 ? candles[candles.length - 2] : null;
+          const kFast = 2 / 21;
+          const kSlow = 2 / 51;
+          const anchorFast = last.time === openSec ? (prevClosed?.emaFast ?? last.emaFast) : last.emaFast;
+          const anchorSlow = last.time === openSec ? (prevClosed?.emaSlow ?? last.emaSlow) : last.emaSlow;
           const updatedBar = {
             time: openSec,
             open: candle.open,
             high: candle.high,
             low: candle.low,
             close: candle.close,
+            emaFast:
+              typeof anchorFast === 'number' && Number.isFinite(anchorFast)
+                ? Number((candle.close * kFast + anchorFast * (1 - kFast)).toFixed(4))
+                : undefined,
+            emaSlow:
+              typeof anchorSlow === 'number' && Number.isFinite(anchorSlow)
+                ? Number((candle.close * kSlow + anchorSlow * (1 - kSlow)).toFixed(4))
+                : undefined,
           };
           if (last.time === openSec) {
             nextCandles = [...candles.slice(0, -1), { ...last, ...updatedBar }];
@@ -314,8 +340,8 @@ export class TradingEngine extends EventEmitter {
   private async fetchAndEvaluateSnapshot(symbol: string, timeframe: CandleTimeframe): Promise<IndicatorSnapshot> {
     const macroTf = getMacroTimeframe(timeframe);
     const [klines, macroKlines, externalSignals, tradingView] = await Promise.all([
-      binanceClient.getKlines(symbol, timeframe, 420),
-      binanceClient.getKlines(symbol, macroTf, 120).catch(() => []),
+      binanceClient.getKlines(symbol, timeframe, 420, this.state.marketType, this.state.paperDryRun),
+      binanceClient.getKlines(symbol, macroTf, 120, this.state.marketType, this.state.paperDryRun).catch(() => []),
       binanceClient.getExternalMarketSignals(symbol).catch(() => null),
       tradingViewClient.getSignals(symbol, this.state.marketType).catch(() => null),
     ]);
@@ -330,13 +356,12 @@ export class TradingEngine extends EventEmitter {
     snapshot.externalSignals = externalSignals;
     snapshot.tradingView = tradingView;
 
-    // Override forming price with live WebSocket price only when stream & indicator candles share the same live venue
-    const execMode = binanceClient.getExecutionMode(this.state.paperDryRun, this.state.marketType);
+    // Override forming price with live WebSocket price since klines & WS now match venue (Spot, Live Futures, or Testnet Futures)
     if (
       symbol === this.state.symbol &&
       this.livePrice &&
       this.livePrice > 0 &&
-      (this.state.marketType === 'SPOT' || execMode === 'LIVE')
+      (this.state.marketType === 'SPOT' || !this.state.paperDryRun)
     ) {
       snapshot.formingClosePrice = this.livePrice;
     }
@@ -690,8 +715,13 @@ export class TradingEngine extends EventEmitter {
           } catch (err) {
             const msg = err instanceof Error ? err.message : 'Unable to close exchange position cleanly';
             botLogger.warn('STATE', `Exchange close during reset reported: ${msg}`);
+            if (prevMarketType === 'FUTURES') {
+              await binanceClient.cancelAllFuturesOpenOrders(prevSymbol).catch(() => undefined);
+            }
           }
         }
+      } else if (!prevPaperDryRun && prevMarketType === 'FUTURES') {
+        await binanceClient.cancelAllFuturesOpenOrders(prevSymbol).catch(() => undefined);
       }
 
       this.ensureDailyPnlWindow();
@@ -778,7 +808,9 @@ export class TradingEngine extends EventEmitter {
       const prevDailyPnl = this.state.dailyRealizedPnlUsdt ?? 0;
       this.state.consecutiveLosses = 0;
       this.state.dailyRealizedPnlUsdt = 0;
+      this.state.cooldownCandlesRemaining = 0;
       this.state.dailyLossDate = new Date().toISOString().slice(0, 10);
+      this.lastClosedAtBySymbol.clear();
       if (
         this.state.paused &&
         this.state.pauseReason &&
@@ -896,7 +928,7 @@ export class TradingEngine extends EventEmitter {
           const adverseZone =
             (side === 'LONG' && snapshot.currentZone === 'RED') ||
             (side === 'SHORT' && snapshot.currentZone === 'GREEN');
-          const adverseProfitLock = netPct > 0.5 && adverseZone;
+          const adverseProfitLock = netPct > 0.25 && adverseZone;
 
           const tfMinutes: Record<CandleTimeframe, number> = {
             '1m': 1,
@@ -1076,6 +1108,12 @@ export class TradingEngine extends EventEmitter {
     if (bestExecutable) {
       const { candidate, snap, sig, rankScore } = bestExecutable;
       const prevSymbol = this.state.symbol;
+      const prevSnap = this.indicatorSnapshot;
+      const prevLastCandle = this.state.lastProcessedCandleTime;
+      const prevZone = this.state.lastZoneColor;
+      const prevLiveEntry = this.lastLiveEntryCandleCloseTime;
+      const prevLivePrice = this.livePrice;
+
       this.state.symbol = candidate;
       this.state.cooldownCandlesRemaining = 0;
       this.state.lastProcessedCandleTime = snap.lastCandleCloseTime;
@@ -1087,21 +1125,42 @@ export class TradingEngine extends EventEmitter {
       this.livePrice = snap.formingClosePrice ?? snap.lastClosedPrice;
       this.lastRiskEvalPrice = null;
       this.applyAutoRiskProfile(snap);
-      if (prevSymbol !== candidate) {
-        this.stream.reconfigure(
-          candidate,
-          timeframe,
-          this.state.marketType,
-          binanceClient.getExecutionMode(this.state.paperDryRun, this.state.marketType)
-        );
-      }
 
       botLogger.info(
         'SYSTEM',
         `Watchlist Best-Pick (${prevSymbol} -> ${candidate}): ${sig} Score=${snap.signalScore ?? 0}/100, Rank=${rankScore.toFixed(1)}, Hist=${snap.historicalStats?.winRate ?? 0}% win (${snap.historicalStats?.trades ?? 0} trades), ADX=${snap.adx ?? 0}, Vol=${snap.volumeRatio ?? 1}x.`
       );
-      await this.processSignalLocked(sig, candidate, `AUTO_ROTATE_${timeframe}`);
-      return true;
+      try {
+        const res = await this.processSignalLocked(sig, candidate, `AUTO_ROTATE_${timeframe}`);
+        if (res.status === 'executed') {
+          if (prevSymbol !== candidate) {
+            this.stream.reconfigure(
+              candidate,
+              timeframe,
+              this.state.marketType,
+              binanceClient.getExecutionMode(this.state.paperDryRun, this.state.marketType)
+            );
+          }
+          return true;
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Watchlist entry error';
+        botLogger.warn('ORDER', `Watchlist entry ${candidate} reverted: ${msg}`);
+      }
+
+      // Execution ignored or errored — restore previous symbol state cleanly
+      if (!this.state.inPosition) {
+        this.state.symbol = prevSymbol;
+        this.state.lastProcessedCandleTime = prevLastCandle;
+        this.state.lastZoneColor = prevZone;
+        this.lastLiveEntryCandleCloseTime = prevLiveEntry;
+        this.indicatorSnapshot = prevSnap;
+        this.livePrice = prevLivePrice;
+        if (prevSnap) {
+          this.applyAutoRiskProfile(prevSnap);
+        }
+        saveBotState(this.state);
+      }
     }
 
     // No coin has an immediate entry trigger right now — optionally switch focus to the coin with the strongest active trend/volatility
@@ -1160,7 +1219,21 @@ export class TradingEngine extends EventEmitter {
     const extPts = ext ? Math.round(Math.abs(ext.consensusScore) * 0.12) : 0;
     const histPts = hist ? hist.netPnlPct * 12 + (hist.winRate - 50) * 0.35 : 0;
     const recentClose = this.lastClosedAtBySymbol.get(symbol);
-    const cooldownWaitMs = recentClose ? (recentClose.pnlUsdt < 0 ? 120_000 : 75_000) : 0;
+    const tfMinutes: Record<CandleTimeframe, number> = {
+      '1m': 1,
+      '3m': 3,
+      '5m': 5,
+      '15m': 15,
+      '30m': 30,
+      '1h': 60,
+      '4h': 240,
+    };
+    const candleMs = (tfMinutes[this.state.timeframe] ?? 5) * 60_000;
+    const cooldownWaitMs = recentClose
+      ? recentClose.pnlUsdt < 0
+        ? Math.max(300_000, candleMs * 4)
+        : 75_000
+      : 0;
     const cooldownPenalty = recentClose && Date.now() - recentClose.atMs < cooldownWaitMs ? -12 : 0;
     return (snap.signalScore ?? 45) + adxPts + volPts + atrPts + tvAlignPts + extPts + histPts + cooldownPenalty;
   }
@@ -1226,15 +1299,14 @@ export class TradingEngine extends EventEmitter {
       }
 
       const prevSymbol = this.state.symbol;
+      const prevSnap = this.indicatorSnapshot;
+      const prevLastCandle = this.state.lastProcessedCandleTime;
+      const prevZone = this.state.lastZoneColor;
+      const prevPrice = this.livePrice;
+
       if (prevSymbol !== pick.symbol) {
         this.state.symbol = pick.symbol;
         this.lastRiskEvalPrice = null;
-        this.stream.reconfigure(
-          pick.symbol,
-          timeframe,
-          this.state.marketType,
-          binanceClient.getExecutionMode(this.state.paperDryRun, this.state.marketType)
-        );
       }
 
       const snap = await this.fetchAndEvaluateSnapshot(pick.symbol, timeframe).catch(() => null);
@@ -1251,9 +1323,34 @@ export class TradingEngine extends EventEmitter {
         'ORDER',
         `[NEWS/EVENT 1m] ${pick.note} (${pick.symbol} · Score ${pick.score}/100 · Window=${newsSnap.windowMode})`
       );
-      const res = await this.processSignalLocked(pick.signal!, pick.symbol, 'AUTO_NEWS_EVENT_1m');
-      if (res.status === 'executed') {
-        return true;
+      try {
+        const res = await this.processSignalLocked(pick.signal!, pick.symbol, 'AUTO_NEWS_EVENT_1m');
+        if (res.status === 'executed') {
+          if (prevSymbol !== pick.symbol) {
+            this.stream.reconfigure(
+              pick.symbol,
+              timeframe,
+              this.state.marketType,
+              binanceClient.getExecutionMode(this.state.paperDryRun, this.state.marketType)
+            );
+          }
+          return true;
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'News spike entry error';
+        botLogger.warn('ORDER', `[NEWS/EVENT 1m] ${pick.symbol} reverted: ${msg}`);
+      }
+
+      if (!this.state.inPosition) {
+        this.state.symbol = prevSymbol;
+        this.state.lastProcessedCandleTime = prevLastCandle;
+        this.state.lastZoneColor = prevZone;
+        this.indicatorSnapshot = prevSnap;
+        this.livePrice = prevPrice;
+        if (prevSnap) {
+          this.applyAutoRiskProfile(prevSnap);
+        }
+        saveBotState(this.state);
       }
     }
 
@@ -1442,7 +1539,17 @@ export class TradingEngine extends EventEmitter {
 
     const recentClose = this.lastClosedAtBySymbol.get(requestedSymbol);
     if (recentClose && recentClose.side === side) {
-      const waitMs = recentClose.pnlUsdt < 0 ? 120_000 : 75_000;
+      const tfMinutes: Record<CandleTimeframe, number> = {
+        '1m': 1,
+        '3m': 3,
+        '5m': 5,
+        '15m': 15,
+        '30m': 30,
+        '1h': 60,
+        '4h': 240,
+      };
+      const candleMs = (tfMinutes[this.state.timeframe] ?? 5) * 60_000;
+      const waitMs = recentClose.pnlUsdt < 0 ? Math.max(300_000, candleMs * 4) : 75_000;
       const elapsed = Date.now() - recentClose.atMs;
       if (elapsed < waitMs) {
         const secsLeft = Math.ceil((waitMs - elapsed) / 1000);
@@ -1783,12 +1890,9 @@ export class TradingEngine extends EventEmitter {
           if (lockTriggered) {
             if (this.state.marketType === 'FUTURES' && !this.state.paperDryRun) {
               const execPrice = await binanceClient.getFuturesTickerPrice(this.state.symbol).catch(() => livePrice);
-              const execGrossPct =
-                side === 'SHORT'
-                  ? ((this.state.entryPrice - execPrice) / this.state.entryPrice) * 100
-                  : ((execPrice - this.state.entryPrice) / this.state.entryPrice) * 100;
-              const minFeeClearPct = Math.max(0.08, this.state.feePercentPerSide * 2 + 0.04);
-              if (execGrossPct < minFeeClearPct) {
+              const execBreachedLock =
+                side === 'SHORT' ? execPrice >= lock.lockPrice : execPrice <= lock.lockPrice;
+              if (!execBreachedLock) {
                 this.livePrice = execPrice;
                 this.state.lastCheckedPrice = execPrice;
                 this.lastRiskEvalPrice = execPrice;
@@ -1801,7 +1905,7 @@ export class TradingEngine extends EventEmitter {
                 }
                 botLogger.warn(
                   'TAKEPROFIT',
-                  `Held Trailing Lock on ${this.state.symbol}: exchange price $${execPrice.toFixed(4)} (${execGrossPct.toFixed(2)}%) hasn't cleared fee floor (+${minFeeClearPct.toFixed(2)}%).`
+                  `Held Trailing Lock on ${this.state.symbol}: exchange price $${execPrice.toFixed(4)} is still safer than lock $${lock.lockPrice.toFixed(4)}.`
                 );
                 return;
               }
@@ -1867,13 +1971,21 @@ export class TradingEngine extends EventEmitter {
         }
       }
 
-      const livePrice =
-        this.stream.isConnected() && this.livePrice
-          ? this.livePrice
-          : this.state.marketType === 'FUTURES'
-            ? await binanceClient.getFuturesTickerPrice(this.state.symbol)
-            : await binanceClient.getTickerPrice(this.state.symbol);
+      const hasFreshWsTick =
+        this.stream.isConnected() &&
+        this.livePrice !== null &&
+        this.lastTickAt !== null &&
+        Date.now() - this.lastTickAt < 12_000;
+
+      const livePrice = hasFreshWsTick
+        ? this.livePrice!
+        : this.state.marketType === 'FUTURES'
+          ? await binanceClient.getFuturesTickerPrice(this.state.symbol, this.state.paperDryRun)
+          : await binanceClient.getTickerPrice(this.state.symbol);
       this.livePrice = livePrice;
+      if (!hasFreshWsTick) {
+        this.lastTickAt = Date.now();
+      }
       await this.evaluateRiskAtPrice(livePrice, this.state.symbol);
       saveBotState(this.state);
     } catch (err) {

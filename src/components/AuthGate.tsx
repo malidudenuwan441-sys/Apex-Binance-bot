@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Lock, ShieldCheck } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Lock, ShieldAlert, ShieldCheck } from 'lucide-react';
 
 interface AuthGateProps {
   configured: boolean;
@@ -12,9 +12,23 @@ export function AuthGate({ configured, envControlled, onAuthenticated }: AuthGat
   const [confirmPasscode, setConfirmPasscode] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [lockedSeconds, setLockedSeconds] = useState(0);
+
+  useEffect(() => {
+    if (lockedSeconds <= 0) {
+      return;
+    }
+    const timer = setInterval(() => {
+      setLockedSeconds((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [lockedSeconds]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (lockedSeconds > 0) {
+      return;
+    }
     setError(null);
 
     if (!configured && passcode.trim().length < 8) {
@@ -34,11 +48,19 @@ export function AuthGate({ configured, envControlled, onAuthenticated }: AuthGat
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ passcode: passcode.trim() }),
       });
-      const data = (await res.json()) as { token?: string; error?: string };
+      const data = (await res.json()) as {
+        token?: string;
+        error?: string;
+        retryAfterSeconds?: number;
+      };
+      if (typeof data.retryAfterSeconds === 'number' && data.retryAfterSeconds > 0) {
+        setLockedSeconds(Math.ceil(data.retryAfterSeconds));
+      }
       if (!res.ok || !data.token) {
         setError(data.error || 'Authentication failed.');
         return;
       }
+      setPasscode('');
       onAuthenticated(data.token);
     } catch {
       setError('Unable to reach server. Verify the Express backend is running.');
@@ -84,8 +106,9 @@ export function AuthGate({ configured, envControlled, onAuthenticated }: AuthGat
               onChange={(e) => setPasscode(e.target.value)}
               placeholder="Enter passcode"
               autoComplete={configured ? 'current-password' : 'new-password'}
+              disabled={lockedSeconds > 0}
               required
-              className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900 focus:border-slate-900"
+              className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900 focus:border-slate-900 disabled:bg-slate-100"
             />
           </div>
 
@@ -101,13 +124,27 @@ export function AuthGate({ configured, envControlled, onAuthenticated }: AuthGat
                 onChange={(e) => setConfirmPasscode(e.target.value)}
                 placeholder="Re-enter passcode"
                 autoComplete="new-password"
+                disabled={lockedSeconds > 0}
                 required
-                className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900 focus:border-slate-900"
+                className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900 focus:border-slate-900 disabled:bg-slate-100"
               />
             </div>
           )}
 
-          {error && (
+          {lockedSeconds > 0 && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2.5"
+            >
+              <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-amber-700" />
+              <span>
+                Security lockout active: wait{' '}
+                <strong className="font-mono tabular-nums">{lockedSeconds}s</strong> before trying again.
+              </span>
+            </div>
+          )}
+
+          {error && lockedSeconds === 0 && (
             <div role="alert" className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2.5">
               {error}
             </div>
@@ -115,12 +152,22 @@ export function AuthGate({ configured, envControlled, onAuthenticated }: AuthGat
 
           <button
             type="submit"
-            disabled={submitting}
+            disabled={submitting || lockedSeconds > 0}
             className="w-full py-2.5 px-4 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
           >
-            {submitting ? 'Verifying...' : configured ? 'Sign In to Console' : 'Set Passcode & Open Console'}
+            {lockedSeconds > 0
+              ? `Locked (${lockedSeconds}s)`
+              : submitting
+                ? 'Verifying...'
+                : configured
+                  ? 'Sign In to Console'
+                  : 'Set Passcode & Open Console'}
           </button>
         </form>
+
+        <p className="mt-5 text-[11px] text-slate-400 text-center">
+          Protected with brute-force IP lockout &amp; rate limiting
+        </p>
       </div>
     </div>
   );

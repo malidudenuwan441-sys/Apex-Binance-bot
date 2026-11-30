@@ -357,12 +357,12 @@ function computeSeries(candles: KlineCandle[]): { bars: IndicatorBar[]; indexToB
 
 function buildAutoRisk(atrPercent: number, roundTripFeePct: number): AutoRiskProfile {
   return {
-    stopLossPercent: Number(clamp(atrPercent * 1.85, 0.50, 0.95).toFixed(2)),
+    stopLossPercent: Number(clamp(atrPercent * 1.85, 0.50, 0.72).toFixed(2)),
     takeProfitPercent: Number(clamp(atrPercent * 3.9, 1.35, 4.5).toFixed(2)),
     trailingActivationPercent: Number(
-      clamp(Math.max(atrPercent * 1.75, roundTripFeePct * 5.0), 0.50, 1.30).toFixed(2)
+      clamp(Math.max(atrPercent * 1.55, roundTripFeePct * 3.6), 0.36, 0.95).toFixed(2)
     ),
-    trailingCallbackPercent: Number(clamp(atrPercent * 0.65, 0.24, 0.55).toFixed(2)),
+    trailingCallbackPercent: Number(clamp(atrPercent * 0.65, 0.26, 0.55).toFixed(2)),
   };
 }
 
@@ -825,6 +825,17 @@ function evaluateCandleEntryAt(params: {
     }
   }
 
+  const distSlowPct =
+    Number.isFinite(emaSlow) && emaSlow > 0 ? Math.abs((lastCandle.close - emaSlow) / emaSlow) * 100 : 0;
+  if (rawSignal && distSlowPct > atrPercent * 2.4) {
+    return {
+      signal: null,
+      score: 0,
+      setupLabel,
+      blockReason: `Blocked over-extended ${setupLabel} (${distSlowPct.toFixed(2)}% > 2.4x ATR from EMA50)`,
+    };
+  }
+
   if (!rawSignal) {
     const directionalHint: SignalAction =
       lastCandle.close >= emaFast ? 'BUY' : 'SELL';
@@ -973,6 +984,8 @@ function runHistoricalBacktest(params: {
   let trades = 0;
   let wins = 0;
   let netPnlPct = 0;
+  let lastLossSide: PositionSide | null = null;
+  let lastLossIdx = -999;
 
   for (let i = startIdx; i <= endIdx; i++) {
     const candle = closedKlines[i];
@@ -1040,7 +1053,7 @@ function runHistoricalBacktest(params: {
           bar !== undefined &&
           ((side === 'LONG' && bar.zone === 'RED') || (side === 'SHORT' && bar.zone === 'GREEN'));
 
-        if (netClosePct > 0.30 && adverseZone) {
+        if (netClosePct > 0.25 && adverseZone) {
           exitPrice = candle.close;
         } else if (candlesHeld >= 20 && tier === 0 && (adverseZone || netClosePct <= -0.05) && netClosePct <= 0.15) {
           // Stale-trade time-decay exit: free capital when momentum stalls after 20 candles
@@ -1057,6 +1070,9 @@ function runHistoricalBacktest(params: {
         trades += 1;
         if (tradeNetPct > 0) {
           wins += 1;
+        } else {
+          lastLossSide = side;
+          lastLossIdx = i;
         }
         netPnlPct += tradeNetPct;
         inPos = false;
@@ -1091,8 +1107,12 @@ function runHistoricalBacktest(params: {
       });
 
       if (candidate.signal) {
+        const nextSide: PositionSide = candidate.signal === 'BUY' ? 'LONG' : 'SHORT';
+        if (lastLossSide === nextSide && i - lastLossIdx <= 4) {
+          continue;
+        }
         inPos = true;
-        side = candidate.signal === 'BUY' ? 'LONG' : 'SHORT';
+        side = nextSide;
         entryPrice = candle.close;
         entryIdx = i;
         peakPrice = candle.close;
@@ -1336,11 +1356,15 @@ export function evaluateBillWilliamsSignals(
     const liveRsiFloor = adxPoint.adx >= 20 ? 35 : 38;
     const liveRsiCeil = adxPoint.adx >= 20 ? 66 : 62;
 
+    const liveDistSlowPct =
+      Number.isFinite(emaSlow) && emaSlow > 0 ? Math.abs((lastRaw.close - emaSlow) / emaSlow) * 100 : 0;
+
     if (
       atrPercent >= minTradableAtr &&
       elapsedMs >= 45_000 &&
       liveBodyPct >= Math.max(0.10, minLiveBodyPct) &&
       liveDistQuickPct <= Math.max(0.45, atrPercent * 1.65) &&
+      liveDistSlowPct <= atrPercent * 2.4 &&
       projectedVolRatio <= 2.6 &&
       adxPoint.adx >= 18 &&
       adxNotCollapsing &&
@@ -1458,12 +1482,22 @@ export function evaluateBillWilliamsSignals(
     const lastClosedOpenSec = chartCandles.length > 0 ? chartCandles[chartCandles.length - 1].time : 0;
     const formingOpenSec = Math.floor(lastRaw.openTime / 1000);
     if (formingOpenSec > lastClosedOpenSec) {
+      const kFast = 2 / 21;
+      const kSlow = 2 / 51;
+      const formingEmaFast = Number.isFinite(emaFast)
+        ? Number((lastRaw.close * kFast + emaFast * (1 - kFast)).toFixed(4))
+        : undefined;
+      const formingEmaSlow = Number.isFinite(emaSlow)
+        ? Number((lastRaw.close * kSlow + emaSlow * (1 - kSlow)).toFixed(4))
+        : undefined;
       chartCandles.push({
         time: formingOpenSec,
         open: lastRaw.open,
         high: lastRaw.high,
         low: lastRaw.low,
         close: lastRaw.close,
+        emaFast: formingEmaFast,
+        emaSlow: formingEmaSlow,
       });
     }
   }

@@ -11,8 +11,10 @@ const STATE_FILE = process.env.STATE_FILE
   ? path.resolve(process.env.STATE_FILE)
   : path.resolve(process.cwd(), 'state.json');
 const STATE_TMP_FILE = `${STATE_FILE}.tmp`;
-const AUTH_FILE = path.resolve(process.cwd(), '.auth.json');
-const AUTH_TMP_FILE = path.resolve(process.cwd(), '.auth.json.tmp');
+const AUTH_FILE = process.env.AUTH_FILE
+  ? path.resolve(process.env.AUTH_FILE)
+  : path.resolve(process.cwd(), '.auth.json');
+const AUTH_TMP_FILE = `${AUTH_FILE}.tmp`;
 
 interface StoredAuthRecord {
   salt: string;
@@ -30,8 +32,8 @@ export function getDefaultBotState(): BotState {
   const rawTakeProfit = process.env.TAKE_PROFIT_PERCENT !== undefined ? Number(process.env.TAKE_PROFIT_PERCENT) : 1.5;
   const takeProfitPercent = Number.isFinite(rawTakeProfit) && rawTakeProfit >= 0 ? rawTakeProfit : 1.5;
   const trailingStopEnabled = process.env.TRAILING_STOP_ENABLED !== 'false';
-  const trailingActivationPercent = Number(process.env.TRAILING_ACTIVATION_PERCENT) || 0.4;
-  const trailingCallbackPercent = Number(process.env.TRAILING_CALLBACK_PERCENT) || 0.25;
+  const trailingActivationPercent = Number(process.env.TRAILING_ACTIVATION_PERCENT) || 0.36;
+  const trailingCallbackPercent = Number(process.env.TRAILING_CALLBACK_PERCENT) || 0.26;
   const rawFee = process.env.FEE_PERCENT_PER_SIDE !== undefined ? Number(process.env.FEE_PERCENT_PER_SIDE) : 0.05;
   const feePercentPerSide = Number.isFinite(rawFee) && rawFee >= 0 ? rawFee : 0.05;
   const maxConsecutiveLosses = Number(process.env.MAX_CONSECUTIVE_LOSSES) || 3;
