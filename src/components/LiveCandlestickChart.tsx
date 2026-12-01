@@ -406,13 +406,15 @@ export function LiveCandlestickChart({
         const exitLabel =
           trade.exitReason === 'TAKE_PROFIT'
             ? 'TP'
-            : trade.exitReason === 'TRAILING_STOP'
-              ? 'TRAIL'
-              : trade.exitReason === 'STOP_LOSS'
-                ? 'SL'
-                : trade.exitReason === 'MANUAL'
-                  ? 'CLOSE'
-                  : 'EXIT';
+            : trade.exitReason === 'PARTIAL_TP'
+              ? 'TP50%'
+              : trade.exitReason === 'TRAILING_STOP'
+                ? 'TRAIL'
+                : trade.exitReason === 'STOP_LOSS'
+                  ? 'SL'
+                  : trade.exitReason === 'MANUAL'
+                    ? 'CLOSE'
+                    : 'EXIT';
         markers.push({
           time: exitCandleTime as UTCTimestamp,
           position: side === 'LONG' ? 'aboveBar' : 'belowBar',
@@ -469,8 +471,12 @@ export function LiveCandlestickChart({
     }
 
     const activeSide = state.positionSide || 'LONG';
-    const slPrice =
-      activeSide === 'SHORT'
+    const breakevenPct = Math.max(0.14, state.feePercentPerSide * 2 + 0.04);
+    const slPrice = state.partialTpTaken
+      ? activeSide === 'SHORT'
+        ? state.entryPrice * (1 - breakevenPct / 100)
+        : state.entryPrice * (1 + breakevenPct / 100)
+      : activeSide === 'SHORT'
         ? state.entryPrice * (1 + state.stopLossPercent / 100)
         : state.entryPrice * (1 - state.stopLossPercent / 100);
 
@@ -506,11 +512,11 @@ export function LiveCandlestickChart({
 
     slLineRef.current = candleSeries.createPriceLine({
       price: slPrice,
-      color: '#f6465d',
+      color: state.partialTpTaken ? '#10b981' : '#f6465d',
       lineWidth: 1,
       lineStyle: LineStyle.Dashed,
       axisLabelVisible: true,
-      title: `SL -${state.stopLossPercent}%`,
+      title: state.partialTpTaken ? `BE SAFE +${breakevenPct.toFixed(2)}%` : `SL -${state.stopLossPercent}%`,
     });
 
     if (tpPrice !== null) {
@@ -520,7 +526,11 @@ export function LiveCandlestickChart({
         lineWidth: 1,
         lineStyle: LineStyle.Dashed,
         axisLabelVisible: true,
-        title: `TP +${state.takeProfitPercent}%`,
+        title: state.partialTpTaken
+          ? `TP2 +${state.takeProfitPercent}%`
+          : (state.partialTakeProfitPercent ?? 0) > 0
+            ? `TP1 +${state.partialTakeProfitPercent}% / TP2 +${state.takeProfitPercent}%`
+            : `TP +${state.takeProfitPercent}%`,
       });
     }
 
@@ -546,6 +556,8 @@ export function LiveCandlestickChart({
     state.entryPrice,
     state.positionSide,
     state.stopLossPercent,
+    state.partialTakeProfitPercent,
+    state.partialTpTaken,
     state.takeProfitPercent,
     state.trailingStopEnabled,
     state.trailingArmed,

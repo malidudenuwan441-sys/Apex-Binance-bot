@@ -341,24 +341,24 @@ export class BinanceClient {
 
     if (marketType === 'FUTURES') {
       const execMode = this.getExecutionMode(paperDryRun, 'FUTURES');
-      const futuresHost = execMode === 'TESTNET' ? this.getFuturesBaseUrl() : 'https://fapi.binance.com';
-      const futuresUrl = `${futuresHost}/fapi/v1/klines?symbol=${encodeURIComponent(cleanSymbol)}&interval=${encodeURIComponent(interval)}&limit=${safeLimit}`;
-      try {
-        const res = await fetch(futuresUrl, {
-          method: 'GET',
-          signal: AbortSignal.timeout(8000),
-        });
-        if (res.ok) {
-          raw = (await res.json()) as Array<Array<string | number>>;
-        } else if (execMode === 'TESTNET') {
-          const errText = await res.text();
-          throw new Error(`Binance Futures Testnet klines error (${res.status}): ${errText}`);
+      const futuresHosts = ['https://fapi.binance.com'];
+      if (execMode === 'TESTNET') {
+        futuresHosts.push(this.getFuturesBaseUrl());
+      }
+      for (const futuresHost of futuresHosts) {
+        const futuresUrl = `${futuresHost}/fapi/v1/klines?symbol=${encodeURIComponent(cleanSymbol)}&interval=${encodeURIComponent(interval)}&limit=${safeLimit}`;
+        try {
+          const res = await fetch(futuresUrl, {
+            method: 'GET',
+            signal: AbortSignal.timeout(8000),
+          });
+          if (res.ok) {
+            raw = (await res.json()) as Array<Array<string | number>>;
+            break;
+          }
+        } catch {
+          // Try fallback host / public mirror
         }
-      } catch (err) {
-        if (execMode === 'TESTNET') {
-          throw err;
-        }
-        // Live/Paper Futures falls back to Spot market-data mirror if fapi.binance.com is geo-blocked
       }
     }
 
@@ -1133,7 +1133,7 @@ export class BinanceClient {
       return cached;
     }
 
-    const [topRes, takerRes, fundingRes, fng] = await Promise.all([
+    const [topRes, takerRes, fundingRes, oiRes, fng] = await Promise.all([
       fetch(
         `https://fapi.binance.com/futures/data/topLongShortPositionRatio?symbol=${encodeURIComponent(cleanSymbol)}&period=5m&limit=1`,
         { method: 'GET', signal: AbortSignal.timeout(4500) }
@@ -1152,6 +1152,16 @@ export class BinanceClient {
       )
         .then((r) => (r.ok ? (r.json() as Promise<{ lastFundingRate?: string }>) : null))
         .catch(() => null),
+      fetch(
+        `https://fapi.binance.com/futures/data/openInterestHist?symbol=${encodeURIComponent(cleanSymbol)}&period=5m&limit=6`,
+        { method: 'GET', signal: AbortSignal.timeout(4500) }
+      )
+        .then((r) =>
+          r.ok
+            ? (r.json() as Promise<Array<{ sumOpenInterest?: string; sumOpenInterestValue?: string }>>)
+            : []
+        )
+        .catch(() => []),
       this.getFearGreedIndex(),
     ]);
 
@@ -1165,6 +1175,24 @@ export class BinanceClient {
     const fundingRatePct = fundingRes?.lastFundingRate
       ? Number((Number(fundingRes.lastFundingRate) * 100).toFixed(4))
       : 0;
+
+    let openInterestValueUsd: number | null = null;
+    let openInterestChangePct: number | null = null;
+    let openInterestTrend: ExternalMarketSignals['openInterestTrend'] = null;
+    if (Array.isArray(oiRes) && oiRes.length >= 2) {
+      const firstOi = Number(oiRes[0]?.sumOpenInterest);
+      const lastOiRow = oiRes[oiRes.length - 1];
+      const lastOi = Number(lastOiRow?.sumOpenInterest);
+      const lastOiVal = Number(lastOiRow?.sumOpenInterestValue);
+      if (Number.isFinite(lastOiVal) && lastOiVal > 0) {
+        openInterestValueUsd = Math.round(lastOiVal);
+      }
+      if (Number.isFinite(firstOi) && firstOi > 0 && Number.isFinite(lastOi) && lastOi > 0) {
+        openInterestChangePct = Number((((lastOi - firstOi) / firstOi) * 100).toFixed(2));
+        openInterestTrend =
+          openInterestChangePct >= 0.22 ? 'RISING' : openInterestChangePct <= -0.22 ? 'FALLING' : 'FLAT';
+      }
+    }
 
     let consensusScore = 0;
 
@@ -1182,11 +1210,21 @@ export class BinanceClient {
     else if (topTraderRatio <= 0.74) consensusScore -= liveBuyersActive ? 10 : 25;
     else if (topTraderRatio <= 0.9) consensusScore -= liveBuyersActive ? 5 : 12;
 
-    // 3. Funding Rate Crowding Filter (±15)
+    // 3. Futures Open Interest (OI) Trend Confirmation (±12)
+    // Rising OI + aggressive taker flow confirms genuine trend participation; falling OI signals short-covering/unwind
+    if (openInterestTrend === 'RISING') {
+      if (takerBuySellRatio >= 1.07) consensusScore += 12;
+      else if (takerBuySellRatio <= 0.93) consensusScore -= 12;
+    } else if (openInterestChangePct !== null && openInterestChangePct <= -0.5) {
+      if (consensusScore > 6) consensusScore -= 6;
+      else if (consensusScore < -6) consensusScore += 6;
+    }
+
+    // 4. Funding Rate Crowding Filter (±15)
     if (fundingRatePct >= 0.06) consensusScore -= 15;
     else if (fundingRatePct <= -0.04) consensusScore += 15;
 
-    // 4. Crypto Fear & Greed Sentiment (±10, only mild extreme FOMO caution)
+    // 5. Crypto Fear & Greed Sentiment (±10, only mild extreme FOMO caution)
     if (fng) {
       if (fng.value >= 78) consensusScore -= 10;
       else if (fng.value <= 15 && takerBuySellRatio >= 1.05) consensusScore += 5;
@@ -1196,8 +1234,12 @@ export class BinanceClient {
     const bias: ExternalMarketSignals['bias'] =
       consensusScore >= 20 ? 'BULLISH' : consensusScore <= -20 ? 'BEARISH' : 'NEUTRAL';
 
+    const oiPart =
+      openInterestChangePct !== null
+        ? ` · OI ${openInterestChangePct >= 0 ? '+' : ''}${openInterestChangePct.toFixed(2)}% (${openInterestTrend})`
+        : '';
     const fngPart = fng ? ` · F&G ${fng.value} (${fng.label})` : '';
-    const summary = `TopTraders ${topTraderLongPct}%L/${topTraderShortPct}%S (${topTraderRatio}x) · TakerFlow ${takerBuySellRatio}x · Funding ${fundingRatePct >= 0 ? '+' : ''}${fundingRatePct.toFixed(4)}%${fngPart}`;
+    const summary = `TopTraders ${topTraderLongPct}%L/${topTraderShortPct}%S (${topTraderRatio}x) · TakerFlow ${takerBuySellRatio}x${oiPart} · Funding ${fundingRatePct >= 0 ? '+' : ''}${fundingRatePct.toFixed(4)}%${fngPart}`;
 
     const signal: ExternalMarketSignals = {
       symbol: cleanSymbol,
@@ -1206,6 +1248,9 @@ export class BinanceClient {
       topTraderRatio,
       takerBuySellRatio,
       fundingRatePct,
+      openInterestValueUsd,
+      openInterestChangePct,
+      openInterestTrend,
       fearGreedValue: fng?.value ?? null,
       fearGreedLabel: fng?.label ?? null,
       bias,

@@ -71,7 +71,10 @@ export function getDefaultBotState(): BotState {
     consecutiveLosses: 0,
     maxConsecutiveLosses: Math.max(1, Math.floor(maxConsecutiveLosses)),
     stopLossPercent: Math.max(0.1, stopLossPercent),
+    partialTakeProfitPercent: 0.65,
     takeProfitPercent,
+    partialTpTaken: false,
+    partialTpRealizedUsdt: 0,
     trailingStopEnabled,
     trailingActivationPercent: Math.max(0.05, trailingActivationPercent),
     trailingCallbackPercent: Math.max(0.05, trailingCallbackPercent),
@@ -150,6 +153,8 @@ export function loadBotState(): BotState {
       merged.lowestPrice = null;
       merged.trailingArmed = false;
       merged.profitLockTier = 0;
+      merged.partialTpTaken = false;
+      merged.partialTpRealizedUsdt = 0;
       merged.exchangeStopOrderId = null;
       merged.exchangeStopPrice = null;
     } else {
@@ -162,6 +167,12 @@ export function loadBotState(): BotState {
       if (!merged.lowestPrice || !Number.isFinite(merged.lowestPrice)) {
         merged.lowestPrice = merged.entryPrice;
       }
+      merged.partialTpTaken = Boolean(merged.partialTpTaken);
+      merged.partialTpRealizedUsdt = Number(merged.partialTpRealizedUsdt) || 0;
+      merged.partialTakeProfitPercent =
+        typeof merged.partialTakeProfitPercent === 'number' && Number.isFinite(merged.partialTakeProfitPercent)
+          ? merged.partialTakeProfitPercent
+          : defaults.partialTakeProfitPercent;
       merged.exchangeStopOrderId = merged.exchangeStopOrderId ?? null;
       merged.exchangeStopPrice =
         typeof merged.exchangeStopPrice === 'number' && Number.isFinite(merged.exchangeStopPrice)

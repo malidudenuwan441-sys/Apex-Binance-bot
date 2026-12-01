@@ -229,6 +229,54 @@ function computeVolumeRatioAt(candles: KlineCandle[], index: number, period = 20
   return Number((candles[index].volume / avg).toFixed(2));
 }
 
+function computeVwapSeries(candles: KlineCandle[]): number[] {
+  const out: number[] = new Array(candles.length).fill(Number.NaN);
+  if (candles.length === 0) {
+    return out;
+  }
+
+  let dayKey = Math.floor(candles[0].openTime / 86_400_000);
+  let dayStartIdx = 0;
+  let cumPv = 0;
+  let cumVol = 0;
+
+  for (let i = 0; i < candles.length; i++) {
+    const c = candles[i];
+    const currentDay = Math.floor(c.openTime / 86_400_000);
+    if (currentDay !== dayKey) {
+      dayKey = currentDay;
+      dayStartIdx = i;
+      cumPv = 0;
+      cumVol = 0;
+    }
+
+    const typical = (c.high + c.low + c.close) / 3;
+    const vol = Number.isFinite(c.volume) && c.volume > 0 ? c.volume : 0;
+    cumPv += typical * vol;
+    cumVol += vol;
+
+    const candlesInSession = i - dayStartIdx + 1;
+    if (candlesInSession >= 12 && cumVol > 0) {
+      out[i] = cumPv / cumVol;
+    } else {
+      // Early UTC session (< 12 candles): smooth with trailing 24-candle rolling VWAP
+      const winStart = Math.max(0, i - 23);
+      let rollPv = 0;
+      let rollVol = 0;
+      for (let j = winStart; j <= i; j++) {
+        const wc = candles[j];
+        const wTyp = (wc.high + wc.low + wc.close) / 3;
+        const wVol = Number.isFinite(wc.volume) && wc.volume > 0 ? wc.volume : 0;
+        rollPv += wTyp * wVol;
+        rollVol += wVol;
+      }
+      out[i] = rollVol > 0 ? rollPv / rollVol : c.close;
+    }
+  }
+
+  return out;
+}
+
 function computeSupportResistance(
   candles: KlineCandle[],
   endIdx: number,
@@ -358,6 +406,7 @@ function computeSeries(candles: KlineCandle[]): { bars: IndicatorBar[]; indexToB
 function buildAutoRisk(atrPercent: number, roundTripFeePct: number): AutoRiskProfile {
   return {
     stopLossPercent: Number(clamp(atrPercent * 1.85, 0.50, 0.72).toFixed(2)),
+    partialTakeProfitPercent: Number(clamp(Math.max(atrPercent * 1.95, roundTripFeePct * 5.0), 0.55, 1.05).toFixed(2)),
     takeProfitPercent: Number(clamp(atrPercent * 3.9, 1.35, 4.5).toFixed(2)),
     trailingActivationPercent: Number(
       clamp(Math.max(atrPercent * 1.55, roundTripFeePct * 3.6), 0.36, 0.95).toFixed(2)
@@ -373,6 +422,7 @@ function scoreSetup(params: {
   emaFast: number;
   emaSlow: number;
   ema200: number;
+  vwap?: number;
   closePrice: number;
   adx: AdxPoint;
   volumeRatio: number;
@@ -389,6 +439,7 @@ function scoreSetup(params: {
     emaFast,
     emaSlow,
     ema200,
+    vwap,
     closePrice,
     adx,
     volumeRatio,
@@ -408,15 +459,23 @@ function scoreSetup(params: {
     score += 7;
   }
 
-  // 2. EMA Stack & 200 Anchor (max 15)
+  // 2. EMA Stack, 200 Anchor & Intraday VWAP Alignment (max 19)
   if (direction === 'BUY') {
     if (emaQuick > emaFast && emaFast >= emaSlow) score += 11;
     else if (closePrice > emaFast) score += 6;
     if (!Number.isFinite(ema200) || closePrice > ema200) score += 4;
+    if (vwap !== undefined && Number.isFinite(vwap) && vwap > 0) {
+      if (closePrice >= vwap) score += 4;
+      else if (closePrice < vwap * 0.997) score -= 4;
+    }
   } else {
     if (emaQuick < emaFast && emaFast <= emaSlow) score += 11;
     else if (closePrice < emaFast) score += 6;
     if (!Number.isFinite(ema200) || closePrice < ema200) score += 4;
+    if (vwap !== undefined && Number.isFinite(vwap) && vwap > 0) {
+      if (closePrice <= vwap) score += 4;
+      else if (closePrice > vwap * 1.003) score -= 4;
+    }
   }
 
   // 3. ADX Trend & DI Direction (max 15)
@@ -468,6 +527,7 @@ function evaluateCandleEntryAt(params: {
   emaFastSeries: number[];
   emaSlowSeries: number[];
   ema200Series: number[];
+  vwapSeries: number[];
   rsiSeries: number[];
   atrSeries: number[];
   adxSeries: AdxPoint[];
@@ -484,6 +544,7 @@ function evaluateCandleEntryAt(params: {
     emaFastSeries,
     emaSlowSeries,
     ema200Series,
+    vwapSeries,
     rsiSeries,
     atrSeries,
     adxSeries,
@@ -505,6 +566,7 @@ function evaluateCandleEntryAt(params: {
   const emaFastPrev = emaFastSeries[index - 1];
   const emaSlow = emaSlowSeries[index];
   const ema200 = ema200Series[index];
+  const vwap = vwapSeries[index];
   const rsi = rsiSeries[index];
   const atrPercent = atrSeries[index];
   const adx = adxSeries[index] || { adx: 0, diPlus: 0, diMinus: 0 };
@@ -879,6 +941,7 @@ function evaluateCandleEntryAt(params: {
   const distSlowPct =
     Number.isFinite(emaSlow) && emaSlow > 0 ? Math.abs((lastCandle.close - emaSlow) / emaSlow) * 100 : 0;
   const isStructureReclaim = Boolean(setupLabel && setupLabel.startsWith('EMA20 Structure'));
+  const isSnapBack = Boolean(setupLabel && setupLabel.includes('Snap-Back'));
   if (rawSignal && !isStructureReclaim && distSlowPct > Math.max(0.6, atrPercent * 2.4)) {
     return {
       signal: null,
@@ -886,6 +949,26 @@ function evaluateCandleEntryAt(params: {
       setupLabel,
       blockReason: `Blocked over-extended ${setupLabel} (${distSlowPct.toFixed(2)}% > EMA50 cap)`,
     };
+  }
+
+  // Intraday VWAP Alignment Guard: avoid trend LONG below VWAP ceiling or trend SHORT above VWAP floor
+  if (rawSignal && !isSnapBack && Number.isFinite(vwap) && vwap > 0) {
+    if (rawSignal === 'BUY' && lastCandle.close < vwap * 0.9988) {
+      return {
+        signal: null,
+        score: 0,
+        setupLabel,
+        blockReason: `VWAP Guard blocked ${setupLabel} — price below intraday VWAP ($${vwap.toFixed(4)})`,
+      };
+    }
+    if (rawSignal === 'SELL' && lastCandle.close > vwap * 1.0012) {
+      return {
+        signal: null,
+        score: 0,
+        setupLabel,
+        blockReason: `VWAP Guard blocked ${setupLabel} — price above intraday VWAP ($${vwap.toFixed(4)})`,
+      };
+    }
   }
 
   if (!rawSignal) {
@@ -898,6 +981,7 @@ function evaluateCandleEntryAt(params: {
       emaFast,
       emaSlow,
       ema200,
+      vwap,
       closePrice: lastCandle.close,
       adx,
       volumeRatio,
@@ -917,6 +1001,7 @@ function evaluateCandleEntryAt(params: {
     emaFast,
     emaSlow,
     ema200,
+    vwap,
     closePrice: lastCandle.close,
     adx,
     volumeRatio,
@@ -992,6 +1077,7 @@ function runHistoricalBacktest(params: {
   emaFastSeries: number[];
   emaSlowSeries: number[];
   ema200Series: number[];
+  vwapSeries: number[];
   rsiSeries: number[];
   atrSeries: number[];
   adxSeries: AdxPoint[];
@@ -1008,6 +1094,7 @@ function runHistoricalBacktest(params: {
     emaFastSeries,
     emaSlowSeries,
     ema200Series,
+    vwapSeries,
     rsiSeries,
     atrSeries,
     adxSeries,
@@ -1034,6 +1121,8 @@ function runHistoricalBacktest(params: {
   let entryIdx = 0;
   let peakPrice = 0;
   let tier: ProfitLockTier = 0;
+  let partialTaken = false;
+  let realizedLegsNetPct = 0;
   let risk = buildAutoRisk(0.4, roundTripFeePct);
 
   let trades = 0;
@@ -1055,6 +1144,10 @@ function runHistoricalBacktest(params: {
         side === 'SHORT'
           ? entryPrice * (1 + risk.stopLossPercent / 100)
           : entryPrice * (1 - risk.stopLossPercent / 100);
+      const tp1Price =
+        side === 'SHORT'
+          ? entryPrice * (1 - risk.partialTakeProfitPercent / 100)
+          : entryPrice * (1 + risk.partialTakeProfitPercent / 100);
       const tpPrice =
         side === 'SHORT'
           ? entryPrice * (1 - risk.takeProfitPercent / 100)
@@ -1071,48 +1164,68 @@ function runHistoricalBacktest(params: {
         feePercentPerSide,
       });
 
+      const breakevenPct = Math.max(0.14, roundTripFeePct + 0.04);
+      const breakevenPrice =
+        side === 'SHORT' ? entryPrice * (1 - breakevenPct / 100) : entryPrice * (1 + breakevenPct / 100);
+      const effectiveFloorPrice = partialTaken
+        ? lockBefore.lockPrice !== null
+          ? side === 'SHORT'
+            ? Math.min(lockBefore.lockPrice, breakevenPrice)
+            : Math.max(lockBefore.lockPrice, breakevenPrice)
+          : breakevenPrice
+        : lockBefore.tier >= 1
+          ? lockBefore.lockPrice
+          : null;
+
       let exitPrice: number | null = null;
 
-      // Conservative intrabar check: SL checked first, then Trailing Lock, then TP
-      const slHit = side === 'SHORT' ? candle.high >= slPrice : candle.low <= slPrice;
+      // Conservative intrabar check: SL/Breakeven floor checked first, then Trailing Lock, then TP1 Partial, then TP2
+      const slHit = !partialTaken && (side === 'SHORT' ? candle.high >= slPrice : candle.low <= slPrice);
       const lockHit =
-        lockBefore.tier >= 1 &&
-        lockBefore.lockPrice !== null &&
-        (side === 'SHORT' ? candle.high >= lockBefore.lockPrice : candle.low <= lockBefore.lockPrice);
+        effectiveFloorPrice !== null &&
+        (side === 'SHORT' ? candle.high >= effectiveFloorPrice : candle.low <= effectiveFloorPrice);
+      const tp1Hit = !partialTaken && (side === 'SHORT' ? candle.low <= tp1Price : candle.high >= tp1Price);
       const tpHit = side === 'SHORT' ? candle.low <= tpPrice : candle.high >= tpPrice;
 
       if (slHit) {
         exitPrice = slPrice;
-      } else if (lockHit && lockBefore.lockPrice !== null) {
-        exitPrice = lockBefore.lockPrice;
-      } else if (tpHit) {
-        exitPrice = tpPrice;
+      } else if (lockHit && effectiveFloorPrice !== null) {
+        exitPrice = effectiveFloorPrice;
       } else {
-        const lockAfter = computeProfitLock({
-          side,
-          entryPrice,
-          peakPrice,
-          currentTier: tier,
-          stopLossPercent: risk.stopLossPercent,
-          trailingActivationPercent: risk.trailingActivationPercent,
-          trailingCallbackPercent: risk.trailingCallbackPercent,
-          feePercentPerSide,
-        });
-        tier = lockAfter.tier;
-        const grossClosePct =
-          side === 'SHORT'
-            ? ((entryPrice - candle.close) / entryPrice) * 100
-            : ((candle.close - entryPrice) / entryPrice) * 100;
-        const netClosePct = grossClosePct - roundTripFeePct;
-        const adverseZone =
-          bar !== undefined &&
-          ((side === 'LONG' && bar.zone === 'RED') || (side === 'SHORT' && bar.zone === 'GREEN'));
+        if (tp1Hit) {
+          partialTaken = true;
+          realizedLegsNetPct = 0.5 * (risk.partialTakeProfitPercent - roundTripFeePct);
+          tier = Math.max(tier, 1) as ProfitLockTier;
+        }
+        if (tpHit) {
+          exitPrice = tpPrice;
+        } else {
+          const lockAfter = computeProfitLock({
+            side,
+            entryPrice,
+            peakPrice,
+            currentTier: tier,
+            stopLossPercent: risk.stopLossPercent,
+            trailingActivationPercent: risk.trailingActivationPercent,
+            trailingCallbackPercent: risk.trailingCallbackPercent,
+            feePercentPerSide,
+          });
+          tier = lockAfter.tier;
+          const grossClosePct =
+            side === 'SHORT'
+              ? ((entryPrice - candle.close) / entryPrice) * 100
+              : ((candle.close - entryPrice) / entryPrice) * 100;
+          const netClosePct = grossClosePct - roundTripFeePct;
+          const adverseZone =
+            bar !== undefined &&
+            ((side === 'LONG' && bar.zone === 'RED') || (side === 'SHORT' && bar.zone === 'GREEN'));
 
-        if (netClosePct > 0.25 && adverseZone) {
-          exitPrice = candle.close;
-        } else if (candlesHeld >= 20 && tier === 0 && (adverseZone || netClosePct <= -0.05) && netClosePct <= 0.15) {
-          // Stale-trade time-decay exit: free capital when momentum stalls after 20 candles
-          exitPrice = candle.close;
+          if (netClosePct > 0.25 && adverseZone) {
+            exitPrice = candle.close;
+          } else if (candlesHeld >= 20 && tier === 0 && (adverseZone || netClosePct <= -0.05) && netClosePct <= 0.15) {
+            // Stale-trade time-decay exit: free capital when momentum stalls after 20 candles
+            exitPrice = candle.close;
+          }
         }
       }
 
@@ -1121,7 +1234,8 @@ function runHistoricalBacktest(params: {
           side === 'SHORT'
             ? ((entryPrice - exitPrice) / entryPrice) * 100
             : ((exitPrice - entryPrice) / entryPrice) * 100;
-        const tradeNetPct = grossPct - roundTripFeePct;
+        const remainingWeight = partialTaken ? 0.5 : 1.0;
+        const tradeNetPct = realizedLegsNetPct + remainingWeight * (grossPct - roundTripFeePct);
         trades += 1;
         if (tradeNetPct > 0) {
           wins += 1;
@@ -1131,6 +1245,8 @@ function runHistoricalBacktest(params: {
         }
         netPnlPct += tradeNetPct;
         inPos = false;
+        partialTaken = false;
+        realizedLegsNetPct = 0;
         continue;
       }
     }
@@ -1149,6 +1265,7 @@ function runHistoricalBacktest(params: {
         emaFastSeries,
         emaSlowSeries,
         ema200Series,
+        vwapSeries,
         rsiSeries,
         atrSeries,
         adxSeries,
@@ -1168,6 +1285,8 @@ function runHistoricalBacktest(params: {
         entryIdx = i;
         peakPrice = candle.close;
         tier = 0;
+        partialTaken = false;
+        realizedLegsNetPct = 0;
         risk = buildAutoRisk(atrSeries[i], roundTripFeePct);
       }
     }
@@ -1226,6 +1345,7 @@ export function evaluateBillWilliamsSignals(
   const emaFastSeries = computeEmaSeries(closes, 20);
   const emaSlowSeries = computeEmaSeries(closes, 50);
   const ema200Series = computeEmaSeries(closes, 200);
+  const vwapSeries = computeVwapSeries(closedKlines);
   const rsiSeries = computeRsiSeries(closes, 14);
   const atrSeries = computeAtrPercentSeries(closedKlines, 14);
   const adxSeries = computeAdxSeries(closedKlines, 14);
@@ -1234,6 +1354,7 @@ export function evaluateBillWilliamsSignals(
   const emaFast = emaFastSeries[latestIdx];
   const emaSlow = emaSlowSeries[latestIdx];
   const ema200 = ema200Series[latestIdx];
+  const vwap = vwapSeries[latestIdx];
   const rsi = rsiSeries[latestIdx];
   const atrPercent = atrSeries[latestIdx];
   const adxPoint = adxSeries[latestIdx] || { adx: 0, diPlus: 0, diMinus: 0 };
@@ -1299,6 +1420,7 @@ export function evaluateBillWilliamsSignals(
     emaFastSeries,
     emaSlowSeries,
     ema200Series,
+    vwapSeries,
     rsiSeries,
     atrSeries,
     adxSeries,
@@ -1316,6 +1438,7 @@ export function evaluateBillWilliamsSignals(
     emaFastSeries,
     emaSlowSeries,
     ema200Series,
+    vwapSeries,
     rsiSeries,
     atrSeries,
     adxSeries,
@@ -1483,6 +1606,7 @@ export function evaluateBillWilliamsSignals(
         (isLiveDipLong ? formingZone !== 'RED' : formingZone === 'GREEN') &&
         lastRaw.close > emaQuick &&
         lastRaw.close > emaFast &&
+        (!Number.isFinite(vwap) || vwap <= 0 || lastRaw.close >= vwap * 0.9988) &&
         liveUpperWick <= liveBodyAbs * 0.42 &&
         rsi >= 44 &&
         rsi <= 64 &&
@@ -1498,6 +1622,7 @@ export function evaluateBillWilliamsSignals(
           emaFast,
           emaSlow,
           ema200,
+          vwap,
           closePrice: lastRaw.close,
           adx: adxPoint,
           volumeRatio: projectedVolRatio,
@@ -1519,6 +1644,7 @@ export function evaluateBillWilliamsSignals(
         (isLiveDipShort ? formingZone !== 'GREEN' : formingZone === 'RED') &&
         lastRaw.close < emaQuick &&
         lastRaw.close < emaFast &&
+        (!Number.isFinite(vwap) || vwap <= 0 || lastRaw.close <= vwap * 1.0012) &&
         liveLowerWick <= liveBodyAbs * 0.42 &&
         rsi >= 35 &&
         rsi <= 56 &&
@@ -1534,6 +1660,7 @@ export function evaluateBillWilliamsSignals(
           emaFast,
           emaSlow,
           ema200,
+          vwap,
           closePrice: lastRaw.close,
           adx: adxPoint,
           volumeRatio: projectedVolRatio,
@@ -1610,6 +1737,11 @@ export function evaluateBillWilliamsSignals(
     historicalStats,
     emaFast: Number.isFinite(emaFast) ? Number(emaFast.toFixed(4)) : latest.closePrice,
     emaSlow: Number.isFinite(emaSlow) ? Number(emaSlow.toFixed(4)) : latest.closePrice,
+    vwap: Number.isFinite(vwap) ? Number(vwap.toFixed(4)) : null,
+    vwapDistancePct:
+      Number.isFinite(vwap) && vwap > 0
+        ? Number((((liveSpotPrice - vwap) / vwap) * 100).toFixed(2))
+        : null,
     macroTrend,
     regime,
     autoRisk,

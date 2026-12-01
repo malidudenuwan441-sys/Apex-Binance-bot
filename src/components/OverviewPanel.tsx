@@ -168,11 +168,23 @@ export function OverviewPanel({
   }, []);
 
   const activeSide = state.positionSide || 'LONG';
+  const breakevenPct = Math.max(0.14, state.feePercentPerSide * 2 + 0.04);
   const stopTriggerPrice = state.inPosition
-    ? activeSide === 'SHORT'
-      ? state.entryPrice * (1 + state.stopLossPercent / 100)
-      : state.entryPrice * (1 - state.stopLossPercent / 100)
+    ? state.partialTpTaken
+      ? activeSide === 'SHORT'
+        ? state.entryPrice * (1 - breakevenPct / 100)
+        : state.entryPrice * (1 + breakevenPct / 100)
+      : activeSide === 'SHORT'
+        ? state.entryPrice * (1 + state.stopLossPercent / 100)
+        : state.entryPrice * (1 - state.stopLossPercent / 100)
     : null;
+
+  const partialTpPrice =
+    state.inPosition && (state.partialTakeProfitPercent ?? 0) > 0
+      ? activeSide === 'SHORT'
+        ? state.entryPrice * (1 - (state.partialTakeProfitPercent ?? 0) / 100)
+        : state.entryPrice * (1 + (state.partialTakeProfitPercent ?? 0) / 100)
+      : null;
 
   const takeProfitTargetPrice =
     state.inPosition && state.takeProfitPercent > 0
@@ -976,24 +988,40 @@ export function OverviewPanel({
               </div>
             </div>
             <div>
-              <div className="text-xs text-slate-500">Auto Stop-Loss Trigger</div>
-              <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-red-600">
+              <div className="text-xs text-slate-500">
+                {state.partialTpTaken ? 'Runner Breakeven Floor' : 'Auto Stop-Loss Trigger'}
+              </div>
+              <div
+                className={`mt-1 text-sm font-semibold font-mono tabular-nums ${
+                  state.partialTpTaken ? 'text-emerald-700' : 'text-red-600'
+                }`}
+              >
                 ${formatPrice(stopTriggerPrice)}
               </div>
               <div className="mt-0.5 text-xs text-slate-500 tabular-nums">
-                {distanceToStopPct !== null
-                  ? `${distanceToStopPct >= 0 ? '+' : ''}${distanceToStopPct.toFixed(2)}% buffer`
-                  : `${state.stopLossPercent}% dynamic SL`}
-                {state.exchangeStopOrderId ? ` · Binance STOP_MARKET #${state.exchangeStopOrderId}` : ''}
+                {state.partialTpTaken
+                  ? `Fee-safe +${breakevenPct.toFixed(2)}% (TP1 +$${(state.partialTpRealizedUsdt ?? 0).toFixed(2)} banked)`
+                  : distanceToStopPct !== null
+                    ? `${distanceToStopPct >= 0 ? '+' : ''}${distanceToStopPct.toFixed(2)}% buffer`
+                    : `${state.stopLossPercent}% dynamic SL`}
+                {state.exchangeStopOrderId ? ` · STOP #${state.exchangeStopOrderId}` : ''}
               </div>
             </div>
             <div>
-              <div className="text-xs text-slate-500">Auto Take-Profit Target</div>
+              <div className="text-xs text-slate-500">
+                {state.partialTpTaken ? 'Runner Target (TP2)' : 'TP1 (50%) / Full TP2'}
+              </div>
               <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-emerald-700">
-                {takeProfitTargetPrice !== null ? `$${formatPrice(takeProfitTargetPrice)}` : 'Dynamic'}
+                {!state.partialTpTaken && partialTpPrice !== null
+                  ? `$${formatPrice(partialTpPrice)} → $${formatPrice(takeProfitTargetPrice)}`
+                  : takeProfitTargetPrice !== null
+                    ? `$${formatPrice(takeProfitTargetPrice)}`
+                    : 'Dynamic'}
               </div>
               <div className="mt-0.5 text-xs text-slate-500 tabular-nums">
-                +{state.takeProfitPercent}% move (+{(state.takeProfitPercent * (state.marketType === 'FUTURES' ? state.leverage : 1)).toFixed(1)}% ROI)
+                {!state.partialTpTaken && (state.partialTakeProfitPercent ?? 0) > 0
+                  ? `50% @ +${state.partialTakeProfitPercent}% · Runner +${state.takeProfitPercent}%`
+                  : `+${state.takeProfitPercent}% move (+${(state.takeProfitPercent * (state.marketType === 'FUTURES' ? state.leverage : 1)).toFixed(1)}% ROI)`}
               </div>
             </div>
             <div>
@@ -1137,6 +1165,13 @@ export function OverviewPanel({
                 <div className="text-xs font-mono tabular-nums text-slate-500">
                   EMA20 ${formatPrice(indicator.emaFast)} · EMA50 ${formatPrice(indicator.emaSlow)}
                 </div>
+                {indicator.vwap !== null && indicator.vwap !== undefined && (
+                  <div className="text-[11px] font-mono tabular-nums text-slate-500">
+                    VWAP ${formatPrice(indicator.vwap)} (
+                    {(indicator.vwapDistancePct ?? 0) >= 0 ? '+' : ''}
+                    {(indicator.vwapDistancePct ?? 0).toFixed(2)}%)
+                  </div>
+                )}
               </div>
               <div>
                 <div className="text-xs text-slate-500">Volatility &amp; Oscillators</div>
@@ -1229,7 +1264,12 @@ export function OverviewPanel({
                         {indicator.externalSignals.bias} ({indicator.externalSignals.consensusScore >= 0 ? '+' : ''}
                         {indicator.externalSignals.consensusScore})
                       </div>
-                      <div className="text-xs text-slate-500">Confirms or blocks entries</div>
+                      <div className="text-xs text-slate-500 font-mono tabular-nums">
+                        {indicator.externalSignals.openInterestChangePct !== null &&
+                        indicator.externalSignals.openInterestChangePct !== undefined
+                          ? `OI ${indicator.externalSignals.openInterestChangePct >= 0 ? '+' : ''}${indicator.externalSignals.openInterestChangePct.toFixed(2)}% (${indicator.externalSignals.openInterestTrend || 'FLAT'})`
+                          : 'Confirms or blocks entries'}
+                      </div>
                     </div>
                     <div>
                       <div className="text-xs text-slate-500">Top Traders (Smart Money)</div>
@@ -1480,7 +1520,7 @@ export function OverviewPanel({
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
-              {(['ALL', 'SIGNAL', 'TAKE_PROFIT', 'TRAILING_STOP', 'STOP_LOSS', 'MANUAL'] as const).map((tab) => (
+              {(['ALL', 'SIGNAL', 'PARTIAL_TP', 'TAKE_PROFIT', 'TRAILING_STOP', 'STOP_LOSS', 'MANUAL'] as const).map((tab) => (
                 <button
                   key={tab}
                   type="button"
@@ -1495,13 +1535,15 @@ export function OverviewPanel({
                     ? 'All'
                     : tab === 'SIGNAL'
                       ? 'Signal'
-                      : tab === 'TAKE_PROFIT'
-                        ? 'Take-Profit'
-                        : tab === 'TRAILING_STOP'
-                          ? 'Trailing'
-                          : tab === 'STOP_LOSS'
-                            ? 'Stop-Loss'
-                            : 'Manual'}
+                      : tab === 'PARTIAL_TP'
+                        ? 'TP1 50%'
+                        : tab === 'TAKE_PROFIT'
+                          ? 'Take-Profit'
+                          : tab === 'TRAILING_STOP'
+                            ? 'Trailing'
+                            : tab === 'STOP_LOSS'
+                              ? 'Stop-Loss'
+                              : 'Manual'}
                 </button>
               ))}
             </div>
@@ -1588,7 +1630,9 @@ export function OverviewPanel({
                         className={`font-medium ${
                           trade.exitReason === 'STOP_LOSS'
                             ? 'text-red-700'
-                            : trade.exitReason === 'TAKE_PROFIT' || trade.exitReason === 'TRAILING_STOP'
+                            : trade.exitReason === 'TAKE_PROFIT' ||
+                                trade.exitReason === 'PARTIAL_TP' ||
+                                trade.exitReason === 'TRAILING_STOP'
                               ? 'text-emerald-700'
                               : trade.exitReason === 'MANUAL'
                                 ? 'text-amber-700'
@@ -1597,13 +1641,15 @@ export function OverviewPanel({
                       >
                         {trade.exitReason === 'STOP_LOSS'
                           ? 'Stop-Loss'
-                          : trade.exitReason === 'TAKE_PROFIT'
-                            ? 'Take-Profit'
-                            : trade.exitReason === 'TRAILING_STOP'
-                              ? 'Trailing Lock'
-                              : trade.exitReason === 'MANUAL'
-                                ? 'Manual'
-                                : 'Auto / Signal'}
+                          : trade.exitReason === 'PARTIAL_TP'
+                            ? 'Partial TP 50%'
+                            : trade.exitReason === 'TAKE_PROFIT'
+                              ? 'Take-Profit'
+                              : trade.exitReason === 'TRAILING_STOP'
+                                ? 'Trailing Lock'
+                                : trade.exitReason === 'MANUAL'
+                                  ? 'Manual'
+                                  : 'Auto / Signal'}
                       </span>
                     </td>
                     <td className="px-4 font-mono text-slate-500 whitespace-nowrap">

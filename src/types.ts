@@ -1,5 +1,5 @@
 export type SignalAction = 'BUY' | 'SELL';
-export type ExitReason = 'SIGNAL' | 'STOP_LOSS' | 'TAKE_PROFIT' | 'TRAILING_STOP' | 'MANUAL';
+export type ExitReason = 'SIGNAL' | 'STOP_LOSS' | 'TAKE_PROFIT' | 'PARTIAL_TP' | 'TRAILING_STOP' | 'MANUAL';
 export type ExecutionMode = 'LIVE' | 'TESTNET' | 'PAPER';
 export type MarketType = 'SPOT' | 'FUTURES';
 export type PositionSide = 'LONG' | 'SHORT';
@@ -29,6 +29,7 @@ export interface ChartCandle {
 
 export interface AutoRiskProfile {
   stopLossPercent: number;
+  partialTakeProfitPercent: number;
   takeProfitPercent: number;
   trailingActivationPercent: number;
   trailingCallbackPercent: number;
@@ -49,6 +50,9 @@ export interface ExternalMarketSignals {
   topTraderRatio: number;
   takerBuySellRatio: number;
   fundingRatePct: number;
+  openInterestValueUsd?: number | null;
+  openInterestChangePct?: number | null;
+  openInterestTrend?: 'RISING' | 'FALLING' | 'FLAT' | null;
   fearGreedValue: number | null;
   fearGreedLabel: string | null;
   bias: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
@@ -137,6 +141,8 @@ export interface IndicatorSnapshot {
   tradingView?: TradingViewSignalSnapshot | null;
   emaFast: number;
   emaSlow: number;
+  vwap?: number | null;
+  vwapDistancePct?: number | null;
   macroTrend: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
   regime: MarketRegime;
   autoRisk: AutoRiskProfile;
@@ -195,7 +201,10 @@ export interface BotState {
   consecutiveLosses: number;
   maxConsecutiveLosses: number;
   stopLossPercent: number;
+  partialTakeProfitPercent?: number;
   takeProfitPercent: number;
+  partialTpTaken?: boolean;
+  partialTpRealizedUsdt?: number;
   trailingStopEnabled: boolean;
   trailingActivationPercent: number;
   trailingCallbackPercent: number;

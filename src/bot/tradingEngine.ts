@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { evaluateBillWilliamsSignals, getMacroTimeframe } from './billWilliams.ts';
-import { binanceClient } from './binanceClient.ts';
+import { binanceClient, roundStepSize } from './binanceClient.ts';
 import { botLogger } from './logger.ts';
 import { MarketStream } from './marketStream.ts';
 import { newsEventService } from './newsEventService.ts';
@@ -16,6 +16,7 @@ import type {
   MarketType,
   NewsEventSnapshot,
   PositionSide,
+  ProfitLockTier,
   SignalAction,
   TradeRecord,
   WebhookPayload,
@@ -356,14 +357,18 @@ export class TradingEngine extends EventEmitter {
     snapshot.externalSignals = externalSignals;
     snapshot.tradingView = tradingView;
 
-    // Override forming price with live WebSocket price since klines & WS now match venue (Spot, Live Futures, or Testnet Futures)
+    // Override forming price with live WebSocket price only when matching real market range (prevents Testnet thin-book lag from skewing VWAP/EMA math)
     if (
       symbol === this.state.symbol &&
       this.livePrice &&
       this.livePrice > 0 &&
       (this.state.marketType === 'SPOT' || !this.state.paperDryRun)
     ) {
-      snapshot.formingClosePrice = this.livePrice;
+      const refCandlePx = snapshot.formingClosePrice ?? snapshot.lastClosedPrice;
+      const divPct = refCandlePx > 0 ? (Math.abs(this.livePrice - refCandlePx) / refCandlePx) * 100 : 0;
+      if (divPct <= 0.35) {
+        snapshot.formingClosePrice = this.livePrice;
+      }
     }
 
     this.applyExternalConsensusSignal(snapshot);
@@ -439,6 +444,17 @@ export class TradingEngine extends EventEmitter {
       return;
     }
 
+    if (
+      ext.openInterestChangePct !== null &&
+      ext.openInterestChangePct !== undefined &&
+      ext.openInterestChangePct <= -0.65
+    ) {
+      return;
+    }
+
+    const vwapLongOk = !snapshot.vwap || snapshot.vwap <= 0 || livePriceRef >= snapshot.vwap * 0.9988;
+    const vwapShortOk = !snapshot.vwap || snapshot.vwap <= 0 || livePriceRef <= snapshot.vwap * 1.0012;
+
     const minRoomPct = Math.max(0.28, snapshot.atrPercent * 0.7);
     const roomToResPct =
       snapshot.resistanceLevel !== null && snapshot.resistanceLevel !== undefined && livePriceRef > 0
@@ -486,6 +502,7 @@ export class TradingEngine extends EventEmitter {
       (snapshot.signalScore ?? 0) >= 68 &&
       snapshot.macroTrend === 'BULLISH' &&
       snapshot.regime === 'TRENDING_UP' &&
+      vwapLongOk &&
       liveBrokenUp;
 
     if (
@@ -510,6 +527,7 @@ export class TradingEngine extends EventEmitter {
       (snapshot.signalScore ?? 0) >= 68 &&
       snapshot.macroTrend === 'BEARISH' &&
       snapshot.regime === 'TRENDING_DOWN' &&
+      vwapShortOk &&
       liveBrokenDown;
 
     if (
@@ -552,6 +570,7 @@ export class TradingEngine extends EventEmitter {
 
   private applyAutoRiskProfile(snapshot: IndicatorSnapshot): void {
     this.state.stopLossPercent = snapshot.autoRisk.stopLossPercent;
+    this.state.partialTakeProfitPercent = snapshot.autoRisk.partialTakeProfitPercent;
     this.state.takeProfitPercent = snapshot.autoRisk.takeProfitPercent;
     this.state.trailingStopEnabled = true;
     this.state.trailingActivationPercent = snapshot.autoRisk.trailingActivationPercent;
@@ -1358,6 +1377,7 @@ export class TradingEngine extends EventEmitter {
         if (snap.macroTrend === 'BEARISH') continue;
         if (!isCatalyst && (snap.macroTrend !== 'BULLISH' || snap.regime !== 'TRENDING_UP')) continue;
         if (!(spotRef > snap.emaFast && snap.emaFast >= snap.emaSlow)) continue;
+        if (!isCatalyst && snap.vwap && snap.vwap > 0 && spotRef < snap.vwap * 0.9988) continue;
         if (isCatalyst ? snap.formingZone === 'RED' : snap.formingZone !== 'GREEN') continue;
         const roomUp =
           snap.resistanceLevel !== null && snap.resistanceLevel !== undefined && spotRef > 0
@@ -1368,6 +1388,7 @@ export class TradingEngine extends EventEmitter {
         if (snap.macroTrend === 'BULLISH') continue;
         if (!isCatalyst && (snap.macroTrend !== 'BEARISH' || snap.regime !== 'TRENDING_DOWN')) continue;
         if (!(spotRef < snap.emaFast && snap.emaFast <= snap.emaSlow)) continue;
+        if (!isCatalyst && snap.vwap && snap.vwap > 0 && spotRef > snap.vwap * 1.0012) continue;
         if (isCatalyst ? snap.formingZone === 'GREEN' : snap.formingZone !== 'RED') continue;
         const roomDown =
           snap.supportLevel !== null && snap.supportLevel !== undefined && spotRef > 0
@@ -1690,6 +1711,16 @@ export class TradingEngine extends EventEmitter {
       if (side === 'SHORT' && shortHeavyBuyBlock) {
         return `Market Flow Guard blocked SHORT ${requestedSymbol}: heavy buy flow (Taker ${ext.takerBuySellRatio}x, Score +${ext.consensusScore})`;
       }
+
+      if (
+        ext.openInterestChangePct !== null &&
+        ext.openInterestChangePct !== undefined &&
+        ext.openInterestChangePct <= -0.8 &&
+        !highConvictionQuant &&
+        (side === 'LONG' ? ext.takerBuySellRatio < 1.3 : ext.takerBuySellRatio > 0.77)
+      ) {
+        return `Open Interest Guard blocked ${side} ${requestedSymbol}: Futures OI draining (${ext.openInterestChangePct.toFixed(2)}%) without aggressive taker flow`;
+      }
     }
 
     const tv = await tradingViewClient.getSignals(requestedSymbol, this.state.marketType).catch(() => null);
@@ -1839,6 +1870,8 @@ export class TradingEngine extends EventEmitter {
     this.state.lowestPrice = actualEntryPrice;
     this.state.trailingArmed = false;
     this.state.profitLockTier = 0;
+    this.state.partialTpTaken = false;
+    this.state.partialTpRealizedUsdt = 0;
     this.state.exchangeStopOrderId = exchangeStopOrderId;
     this.state.exchangeStopPrice = exchangeStopPrice;
     this.state.lastCheckedPrice = actualEntryPrice;
@@ -1889,7 +1922,9 @@ export class TradingEngine extends EventEmitter {
           ? this.state.entryPrice * (1 + this.state.stopLossPercent / 100)
           : this.state.entryPrice * (1 - this.state.stopLossPercent / 100);
 
-      const slTriggered = side === 'SHORT' ? livePrice >= stopTriggerPrice : livePrice <= stopTriggerPrice;
+      const slTriggered =
+        !this.state.partialTpTaken &&
+        (side === 'SHORT' ? livePrice >= stopTriggerPrice : livePrice <= stopTriggerPrice);
       if (slTriggered) {
         botLogger.warn(
           'STOPLOSS',
@@ -1898,6 +1933,36 @@ export class TradingEngine extends EventEmitter {
         await this.closeActivePosition('STOP_LOSS');
         this.emitChange();
         return;
+      }
+
+      // Partial Take-Profit (50% Scale-Out at TP1 + move remaining 50% runner to fee-safe breakeven)
+      const partialTpPct = this.state.partialTakeProfitPercent ?? 0;
+      if (!this.state.partialTpTaken && partialTpPct > 0 && this.state.heldQty > 0) {
+        const tp1TargetPrice =
+          side === 'SHORT'
+            ? this.state.entryPrice * (1 - partialTpPct / 100)
+            : this.state.entryPrice * (1 + partialTpPct / 100);
+        const tp1Triggered = side === 'SHORT' ? livePrice <= tp1TargetPrice : livePrice >= tp1TargetPrice;
+        if (tp1Triggered) {
+          let confirmedExecPrice = livePrice;
+          let confirmedTp1 = true;
+          if (this.state.marketType === 'FUTURES' && !this.state.paperDryRun) {
+            confirmedExecPrice = await binanceClient.getFuturesTickerPrice(this.state.symbol).catch(() => livePrice);
+            confirmedTp1 = side === 'SHORT' ? confirmedExecPrice <= tp1TargetPrice : confirmedExecPrice >= tp1TargetPrice;
+            if (!confirmedTp1) {
+              this.livePrice = confirmedExecPrice;
+              this.state.lastCheckedPrice = confirmedExecPrice;
+              this.lastRiskEvalPrice = confirmedExecPrice;
+              this.state.highestPrice = side === 'LONG' ? Math.max(prevHighest, confirmedExecPrice) : prevHighest;
+              this.state.lowestPrice = side === 'SHORT' ? Math.min(prevLowest, confirmedExecPrice) : prevLowest;
+            }
+          }
+          if (confirmedTp1) {
+            await this.executePartialTakeProfit(confirmedExecPrice);
+            this.emitChange();
+            return;
+          }
+        }
       }
 
       if (this.state.takeProfitPercent > 0) {
@@ -1960,13 +2025,29 @@ export class TradingEngine extends EventEmitter {
           this.emitChange();
         }
 
-        if (lock.tier >= 1 && lock.lockPrice !== null) {
-          const lockTriggered = side === 'SHORT' ? livePrice >= lock.lockPrice : livePrice <= lock.lockPrice;
+        const breakevenPct = Math.max(0.14, this.state.feePercentPerSide * 2 + 0.04);
+        const breakevenPrice =
+          side === 'SHORT'
+            ? this.state.entryPrice * (1 - breakevenPct / 100)
+            : this.state.entryPrice * (1 + breakevenPct / 100);
+        const effectiveLockPrice = this.state.partialTpTaken
+          ? lock.lockPrice !== null
+            ? side === 'SHORT'
+              ? Math.min(lock.lockPrice, breakevenPrice)
+              : Math.max(lock.lockPrice, breakevenPrice)
+            : breakevenPrice
+          : lock.tier >= 1
+            ? lock.lockPrice
+            : null;
+
+        if (effectiveLockPrice !== null) {
+          const lockTriggered =
+            side === 'SHORT' ? livePrice >= effectiveLockPrice : livePrice <= effectiveLockPrice;
           if (lockTriggered) {
             if (this.state.marketType === 'FUTURES' && !this.state.paperDryRun) {
               const execPrice = await binanceClient.getFuturesTickerPrice(this.state.symbol).catch(() => livePrice);
               const execBreachedLock =
-                side === 'SHORT' ? execPrice >= lock.lockPrice : execPrice <= lock.lockPrice;
+                side === 'SHORT' ? execPrice >= effectiveLockPrice : execPrice <= effectiveLockPrice;
               if (!execBreachedLock) {
                 this.livePrice = execPrice;
                 this.state.lastCheckedPrice = execPrice;
@@ -1980,15 +2061,15 @@ export class TradingEngine extends EventEmitter {
                 }
                 botLogger.warn(
                   'TAKEPROFIT',
-                  `Held Trailing Lock on ${this.state.symbol}: exchange price $${execPrice.toFixed(4)} is still safer than lock $${lock.lockPrice.toFixed(4)}.`
+                  `Held Trailing Lock on ${this.state.symbol}: exchange price $${execPrice.toFixed(4)} is still safer than lock $${effectiveLockPrice.toFixed(4)}.`
                 );
                 return;
               }
             }
-            const lockedStr = lock.lockedGainPct !== null ? `+${lock.lockedGainPct.toFixed(2)}%` : 'profit';
+            const lockedStr = lock.lockedGainPct !== null ? `+${lock.lockedGainPct.toFixed(2)}%` : `+${breakevenPct.toFixed(2)}%`;
             botLogger.info(
               'TAKEPROFIT',
-              `Profit Lock ${lock.tier}/4 triggered for ${side} ${this.state.symbol}! Live=${livePrice.toFixed(4)} secured ${lockedStr} (Peak +${lock.peakGainPct.toFixed(2)}%)`
+              `Profit Lock ${Math.max(1, lock.tier)}/4 triggered for ${side} ${this.state.symbol}! Live=${livePrice.toFixed(4)} secured ${lockedStr} (Peak +${lock.peakGainPct.toFixed(2)}%)`
             );
             await this.closeActivePosition('TRAILING_STOP');
             this.emitChange();
@@ -1997,6 +2078,183 @@ export class TradingEngine extends EventEmitter {
         }
       }
     });
+  }
+
+  private async executePartialTakeProfit(triggerPrice: number): Promise<void> {
+    if (!this.state.inPosition || this.state.partialTpTaken || this.state.heldQty <= 0) {
+      return;
+    }
+
+    const activeSymbol = this.state.symbol;
+    const activeSide: PositionSide = this.state.positionSide || 'LONG';
+    const heldQty = this.state.heldQty;
+    const entryPrice = this.state.entryPrice;
+    const closeSide: SignalAction = activeSide === 'LONG' ? 'SELL' : 'BUY';
+
+    const filters = await binanceClient.getSymbolFilters(activeSymbol, this.state.marketType).catch(() => null);
+    if (!filters) {
+      this.state.partialTpTaken = true;
+      saveBotState(this.state);
+      return;
+    }
+
+    const halfQty = roundStepSize(heldQty * 0.5, filters.stepSize).numeric;
+    const expectedRemQty = roundStepSize(heldQty - halfQty, filters.stepSize).numeric;
+    const minQty = Number(filters.minQty) || 0;
+    const minNotional = Math.max(5, Number(filters.minNotional) || 5);
+    const refPx = triggerPrice > 0 ? triggerPrice : entryPrice;
+
+    if (
+      halfQty < minQty ||
+      expectedRemQty < minQty ||
+      halfQty * refPx < minNotional * 1.02 ||
+      expectedRemQty * refPx < minNotional * 1.02
+    ) {
+      this.state.partialTpTaken = true;
+      saveBotState(this.state);
+      botLogger.info(
+        'TAKEPROFIT',
+        `Partial TP1 skipped on ${activeSymbol}: 50% split (~$${(halfQty * refPx).toFixed(2)}) below Binance minNotional $${minNotional}; full 4-tier profit lock active.`
+      );
+      return;
+    }
+
+    const closeOrder =
+      this.state.marketType === 'FUTURES'
+        ? await binanceClient.placeFuturesCloseOrder(activeSymbol, closeSide, halfQty, this.state.paperDryRun)
+        : await binanceClient.placeMarketSell(activeSymbol, halfQty, this.state.paperDryRun);
+    binanceClient.invalidateWalletCache();
+
+    const closedQty = closeOrder.executedQty > 0 ? Math.min(heldQty, closeOrder.executedQty) : halfQty;
+    const exitPrice = closeOrder.avgPrice > 0 ? closeOrder.avgPrice : refPx;
+    let remainingQty = Math.max(0, roundStepSize(heldQty - closedQty, filters.stepSize).numeric);
+
+    if (this.state.marketType === 'FUTURES' && !this.state.paperDryRun) {
+      const confirmedPos = await binanceClient.getFuturesPosition(activeSymbol);
+      if (confirmedPos) {
+        remainingQty = Math.abs(confirmedPos.positionAmt);
+      }
+    }
+
+    const feeRate = Math.max(0, this.state.feePercentPerSide) / 100;
+    const effectiveQuoteIn = Number((closedQty * entryPrice).toFixed(4));
+    const quoteOutUsdt = Number((closedQty * exitPrice).toFixed(4));
+    const grossPnlUsdt =
+      activeSide === 'SHORT'
+        ? Number(((entryPrice - exitPrice) * closedQty).toFixed(4))
+        : Number(((exitPrice - entryPrice) * closedQty).toFixed(4));
+    const feeUsdt = Number(((effectiveQuoteIn + quoteOutUsdt) * feeRate).toFixed(4));
+    const pnlUsdt = Number((grossPnlUsdt - feeUsdt).toFixed(4));
+    const marginBase =
+      this.state.marketType === 'FUTURES' ? effectiveQuoteIn / Math.max(1, this.state.leverage) : effectiveQuoteIn;
+    const pnlPercent = marginBase > 0 ? Number(((pnlUsdt / marginBase) * 100).toFixed(2)) : 0;
+
+    this.ensureDailyPnlWindow();
+    this.state.dailyRealizedPnlUsdt = Number(((this.state.dailyRealizedPnlUsdt ?? 0) + pnlUsdt).toFixed(4));
+    if (pnlUsdt >= 0) {
+      this.state.consecutiveLosses = 0;
+    }
+
+    const trade: TradeRecord = {
+      id: crypto.randomUUID(),
+      symbol: activeSymbol,
+      marketType: this.state.marketType,
+      positionSide: activeSide,
+      leverage: this.state.marketType === 'FUTURES' ? this.state.leverage : 1,
+      entryPrice,
+      exitPrice,
+      qty: closedQty,
+      quoteInUsdt: effectiveQuoteIn,
+      quoteOutUsdt,
+      grossPnlUsdt,
+      feeUsdt,
+      pnlUsdt,
+      pnlPercent,
+      exitReason: 'PARTIAL_TP',
+      buyOrderId: this.state.entryOrderId || 'UNKNOWN',
+      sellOrderId: closeOrder.orderId,
+      mode: closeOrder.mode,
+      openedAt: this.state.entryTime || new Date().toISOString(),
+      closedAt: new Date(closeOrder.transactTime).toISOString(),
+    };
+
+    this.state.totalTrades += 1;
+    if (pnlUsdt >= 0) {
+      this.state.winningTrades += 1;
+    }
+    this.state.totalPnlUsdt = Number((this.state.totalPnlUsdt + pnlUsdt).toFixed(4));
+    this.state.tradeHistory.unshift(trade);
+    if (this.state.tradeHistory.length > 100) {
+      this.state.tradeHistory.length = 100;
+    }
+
+    if (remainingQty <= minQty * 0.5) {
+      // Edge case: exchange closed full size
+      this.state.inPosition = false;
+      this.state.positionSide = null;
+      this.state.heldQty = 0;
+      this.state.entryPrice = 0;
+      this.state.entryQuoteUsdt = 0;
+      this.state.entryOrderId = null;
+      this.state.entryTime = null;
+      this.state.highestPrice = null;
+      this.state.lowestPrice = null;
+      this.state.trailingArmed = false;
+      this.state.profitLockTier = 0;
+      this.state.partialTpTaken = false;
+      this.state.partialTpRealizedUsdt = 0;
+      this.state.exchangeStopOrderId = null;
+      this.state.exchangeStopPrice = null;
+      saveBotState(this.state);
+      return;
+    }
+
+    this.state.heldQty = remainingQty;
+    this.state.entryQuoteUsdt = Number((remainingQty * entryPrice).toFixed(4));
+    this.state.partialTpTaken = true;
+    this.state.partialTpRealizedUsdt = pnlUsdt;
+    this.state.profitLockTier = Math.max(this.state.profitLockTier ?? 0, 1) as ProfitLockTier;
+    this.state.trailingArmed = true;
+
+    const breakevenPct = Math.max(0.14, this.state.feePercentPerSide * 2 + 0.04);
+    const breakevenStopPrice =
+      activeSide === 'SHORT'
+        ? entryPrice * (1 - breakevenPct / 100)
+        : entryPrice * (1 + breakevenPct / 100);
+
+    if (this.state.marketType === 'FUTURES' && !this.state.paperDryRun) {
+      if (this.state.exchangeStopOrderId) {
+        await binanceClient.cancelFuturesOrder(activeSymbol, this.state.exchangeStopOrderId).catch(() => undefined);
+      }
+      this.state.exchangeStopOrderId = null;
+      this.state.exchangeStopPrice = null;
+      try {
+        const beStop = await binanceClient.placeFuturesStopLossOrder(
+          activeSymbol,
+          closeSide,
+          breakevenStopPrice,
+          this.state.paperDryRun
+        );
+        if (beStop) {
+          this.state.exchangeStopOrderId = beStop.orderId;
+          this.state.exchangeStopPrice = beStop.stopPrice;
+          botLogger.info(
+            'STOPLOSS',
+            `Moved exchange STOP_MARKET to fee-safe breakeven #${beStop.orderId} (${activeSymbol} @ $${beStop.stopPrice})`
+          );
+        }
+      } catch (beErr) {
+        const msg = beErr instanceof Error ? beErr.message : 'Unable to move exchange SL to breakeven';
+        botLogger.warn('STOPLOSS', `Exchange breakeven SL skipped (${msg}); 0ms server-side breakeven floor active.`);
+      }
+    }
+
+    this.state.lastSignalSummary = `PARTIAL_TP (50%) ${activeSide} ${activeSymbol} @ ${exitPrice.toFixed(4)} (${pnlUsdt >= 0 ? '+' : ''}${pnlUsdt.toFixed(2)} USDT locked; runner breakeven @ ${breakevenStopPrice.toFixed(4)})`;
+    saveBotState(this.state);
+    botLogger.info(
+      'TAKEPROFIT',
+      `Partial TP1 (50% = ${closedQty} ${activeSymbol}) locked ${pnlUsdt >= 0 ? '+' : ''}${pnlUsdt.toFixed(3)} USDT @ $${exitPrice.toFixed(4)} | Remaining ${remainingQty} runner moved to fee-safe breakeven ($${breakevenStopPrice.toFixed(4)})`
+    );
   }
 
   async checkStopLoss(): Promise<void> {
@@ -2214,14 +2472,18 @@ export class TradingEngine extends EventEmitter {
       this.state.marketType === 'FUTURES' ? effectiveQuoteIn / Math.max(1, this.state.leverage) : effectiveQuoteIn;
     const pnlPercent = marginBase > 0 ? Number(((pnlUsdt / marginBase) * 100).toFixed(2)) : 0;
 
+    const combinedTradePnlUsdt = this.state.partialTpTaken
+      ? Number(((this.state.partialTpRealizedUsdt ?? 0) + pnlUsdt).toFixed(4))
+      : pnlUsdt;
+
     this.lastClosedAtBySymbol.set(activeSymbol, {
       atMs: Date.now(),
       side: activeSide,
-      pnlUsdt,
+      pnlUsdt: combinedTradePnlUsdt,
     });
     this.lastWatchlistScanAt = 0;
 
-    if (pnlUsdt < 0) {
+    if (combinedTradePnlUsdt < 0) {
       this.state.consecutiveLosses += 1;
       this.state.cooldownCandlesRemaining = this.state.autoRotateCoins ? 0 : 1;
     } else {
@@ -2282,6 +2544,8 @@ export class TradingEngine extends EventEmitter {
     this.state.lowestPrice = null;
     this.state.trailingArmed = false;
     this.state.profitLockTier = 0;
+    this.state.partialTpTaken = false;
+    this.state.partialTpRealizedUsdt = 0;
     this.state.exchangeStopOrderId = null;
     this.state.exchangeStopPrice = null;
     this.state.lastCheckedPrice = exitPrice;
