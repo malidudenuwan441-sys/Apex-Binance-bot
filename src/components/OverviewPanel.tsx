@@ -379,7 +379,17 @@ export function OverviewPanel({
             Number.isFinite(parsedDailyLoss) && parsedDailyLoss >= 0.5
               ? Number(parsedDailyLoss.toFixed(2))
               : 0;
-          const baseCoins = ['SOLUSDT', 'XRPUSDT', 'DOGEUSDT', 'ADAUSDT', 'BNBUSDT', 'ETHUSDT', 'BTCUSDT'];
+          const baseCoins = [
+            'SOLUSDT',
+            'XRPUSDT',
+            'DOGEUSDT',
+            'ADAUSDT',
+            'BNBUSDT',
+            'ETHUSDT',
+            'SUIUSDT',
+            'LINKUSDT',
+            'BTCUSDT',
+          ];
           const allCoins = Array.from(
             new Set([...(state.watchlistSymbols || []), ...baseCoins, state.symbol])
           );

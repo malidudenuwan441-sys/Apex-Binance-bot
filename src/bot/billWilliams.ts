@@ -460,6 +460,7 @@ function scoreSetup(params: {
 }
 
 function evaluateCandleEntryAt(params: {
+  timeframe: CandleTimeframe;
   candles: KlineCandle[];
   index: number;
   indexToBar: Map<number, IndicatorBar>;
@@ -475,6 +476,7 @@ function evaluateCandleEntryAt(params: {
   minScore?: number;
 }): SignalCandidate {
   const {
+    timeframe,
     candles,
     index,
     indexToBar,
@@ -656,7 +658,7 @@ function evaluateCandleEntryAt(params: {
       setupLabel = 'Resistance Snap-Back SHORT';
     }
   }
-  // Path 7: Early EMA20 Structure Reclaim / Breakdown (captures fresh pivots cleanly near EMA20)
+  // Path 7: Early EMA20 Structure Reclaim / Breakdown (with strict counter-macro zone guard)
   else if (
     notBlowOffVol &&
     Number.isFinite(emaQuick) &&
@@ -667,6 +669,7 @@ function evaluateCandleEntryAt(params: {
     lastCandle.close > emaQuick &&
     cleanBullCandle &&
     bar.zone !== 'RED' &&
+    (macroTrend !== 'BEARISH' || bar.zone === 'GREEN') &&
     adx.adx >= 16 &&
     diBullSlope &&
     volumeRatio >= 1.15 &&
@@ -690,6 +693,7 @@ function evaluateCandleEntryAt(params: {
     lastCandle.close < emaQuick &&
     cleanBearCandle &&
     bar.zone !== 'GREEN' &&
+    (macroTrend !== 'BULLISH' || bar.zone === 'RED') &&
     adx.adx >= 16 &&
     diBearSlope &&
     volumeRatio >= 1.15 &&
@@ -702,6 +706,173 @@ function evaluateCandleEntryAt(params: {
     } else {
       rawSignal = 'SELL';
       setupLabel = 'EMA20 Structure Breakdown SHORT';
+    }
+  }
+
+  // Trend Continuation Setups (<= 5m): EMA9 Trend Pullback Bounce & EMA9 Engulfing Reclaim
+  const isFastContinuationTf = timeframe === '1m' || timeframe === '3m' || timeframe === '5m';
+  if (!rawSignal && isFastContinuationTf) {
+    if (
+      notBlowOffVol &&
+      macroTrend === 'BULLISH' &&
+      Number.isFinite(emaQuick) &&
+      Number.isFinite(emaFast) &&
+      Number.isFinite(emaSlow) &&
+      emaQuick > emaFast &&
+      emaFast >= emaSlow &&
+      prevCandle.close < prevCandle.open &&
+      lastCandle.low <= emaQuick * 1.0025 &&
+      lastCandle.close > emaQuick &&
+      lastCandle.close > emaFast &&
+      cleanBullCandle &&
+      bodyRatio >= 0.42 &&
+      bar.zone !== 'RED' &&
+      adx.adx >= 16 &&
+      adx.diPlus > adx.diMinus &&
+      volumeRatio >= 0.85 &&
+      rsi >= 44 &&
+      rsi <= 65
+    ) {
+      if (!hasLongRoom) {
+        blockReason = `Blocked EMA9 Dip Bounce BUY near resistance ($${resistance?.toFixed(2)})`;
+      } else {
+        rawSignal = 'BUY';
+        setupLabel = 'EMA9 Trend Pullback LONG';
+      }
+    } else if (
+      notBlowOffVol &&
+      macroTrend === 'BEARISH' &&
+      Number.isFinite(emaQuick) &&
+      Number.isFinite(emaFast) &&
+      Number.isFinite(emaSlow) &&
+      emaQuick < emaFast &&
+      emaFast <= emaSlow &&
+      prevCandle.close > prevCandle.open &&
+      lastCandle.high >= emaQuick * 0.9975 &&
+      lastCandle.close < emaQuick &&
+      lastCandle.close < emaFast &&
+      cleanBearCandle &&
+      bodyRatio >= 0.42 &&
+      bar.zone !== 'GREEN' &&
+      adx.adx >= 16 &&
+      adx.diMinus > adx.diPlus &&
+      volumeRatio >= 0.85 &&
+      rsi >= 35 &&
+      rsi <= 56
+    ) {
+      if (!hasShortRoom) {
+        blockReason = `Blocked EMA9 Dip Bounce SELL near support ($${support?.toFixed(2)})`;
+      } else {
+        rawSignal = 'SELL';
+        setupLabel = 'EMA9 Trend Pullback SHORT';
+      }
+    } else if (
+      notBlowOffVol &&
+      macroTrend === 'BULLISH' &&
+      Number.isFinite(emaQuick) &&
+      Number.isFinite(emaFast) &&
+      prevCandle.close < prevCandle.open &&
+      lastCandle.close > lastCandle.open &&
+      lastCandle.close > prevCandle.open &&
+      lastCandle.close > emaQuick &&
+      lastCandle.close > emaFast &&
+      Math.abs(distPct) < atrPercent * 1.35 &&
+      bodyRatio >= 0.45 &&
+      bar.zone !== 'RED' &&
+      adx.adx >= 16 &&
+      adx.diPlus >= adx.diMinus * 0.95 &&
+      volumeRatio >= 1.0 &&
+      rsi >= 42 &&
+      rsi <= 65
+    ) {
+      if (!hasLongRoom) {
+        blockReason = `Blocked EMA9 Engulfing BUY near resistance ($${resistance?.toFixed(2)})`;
+      } else {
+        rawSignal = 'BUY';
+        setupLabel = 'EMA9 Engulfing Reclaim LONG';
+      }
+    } else if (
+      notBlowOffVol &&
+      macroTrend === 'BEARISH' &&
+      Number.isFinite(emaQuick) &&
+      Number.isFinite(emaFast) &&
+      prevCandle.close > prevCandle.open &&
+      lastCandle.close < lastCandle.open &&
+      lastCandle.close < prevCandle.open &&
+      lastCandle.close < emaQuick &&
+      lastCandle.close < emaFast &&
+      Math.abs(distPct) < atrPercent * 1.35 &&
+      bodyRatio >= 0.45 &&
+      bar.zone !== 'GREEN' &&
+      adx.adx >= 16 &&
+      adx.diMinus >= adx.diPlus * 0.95 &&
+      volumeRatio >= 1.0 &&
+      rsi >= 35 &&
+      rsi <= 58
+    ) {
+      if (!hasShortRoom) {
+        blockReason = `Blocked EMA9 Engulfing SELL near support ($${support?.toFixed(2)})`;
+      } else {
+        rawSignal = 'SELL';
+        setupLabel = 'EMA9 Engulfing Breakdown SHORT';
+      }
+    }
+  }
+
+  // Trend Pullback Hi/Lo Breakout (works cleanly on both 5m & 15m strong macro trends)
+  if (!rawSignal) {
+    if (
+      notBlowOffVol &&
+      macroTrend === 'BULLISH' &&
+      Number.isFinite(emaQuick) &&
+      Number.isFinite(emaFast) &&
+      Number.isFinite(emaSlow) &&
+      emaQuick > emaFast &&
+      emaFast >= emaSlow &&
+      prevCandle.close < prevCandle.open &&
+      lastCandle.close > prevCandle.high &&
+      lastCandle.close > emaQuick &&
+      cleanBullCandle &&
+      bodyRatio >= 0.45 &&
+      bar.zone === 'GREEN' &&
+      adx.adx >= 17 &&
+      adx.diPlus > adx.diMinus &&
+      volumeRatio >= 1.0 &&
+      rsi >= 45 &&
+      rsi <= 65
+    ) {
+      if (!hasLongRoom) {
+        blockReason = `Blocked Trend Pullback Breakout BUY near resistance ($${resistance?.toFixed(2)})`;
+      } else {
+        rawSignal = 'BUY';
+        setupLabel = 'Trend Pullback Breakout LONG';
+      }
+    } else if (
+      notBlowOffVol &&
+      macroTrend === 'BEARISH' &&
+      Number.isFinite(emaQuick) &&
+      Number.isFinite(emaFast) &&
+      Number.isFinite(emaSlow) &&
+      emaQuick < emaFast &&
+      emaFast <= emaSlow &&
+      prevCandle.close > prevCandle.open &&
+      lastCandle.close < prevCandle.low &&
+      lastCandle.close < emaQuick &&
+      cleanBearCandle &&
+      bodyRatio >= 0.45 &&
+      bar.zone === 'RED' &&
+      adx.adx >= 17 &&
+      adx.diMinus > adx.diPlus &&
+      volumeRatio >= 1.0 &&
+      rsi >= 35 &&
+      rsi <= 55
+    ) {
+      if (!hasShortRoom) {
+        blockReason = `Blocked Trend Pullback Breakdown SELL near support ($${support?.toFixed(2)})`;
+      } else {
+        rawSignal = 'SELL';
+        setupLabel = 'Trend Pullback Breakdown SHORT';
+      }
     }
   }
 
@@ -813,6 +984,7 @@ function computeMacroTrendAt(
 }
 
 function runHistoricalBacktest(params: {
+  timeframe: CandleTimeframe;
   closedKlines: KlineCandle[];
   closedMacro: KlineCandle[];
   indexToBar: Map<number, IndicatorBar>;
@@ -828,6 +1000,7 @@ function runHistoricalBacktest(params: {
   minTradableAtr: number;
 }): HistoricalEdgeStats {
   const {
+    timeframe,
     closedKlines,
     closedMacro,
     indexToBar,
@@ -968,6 +1141,7 @@ function runHistoricalBacktest(params: {
       const localMacro = computeMacroTrendAt(closedMacro, candle.closeTime, ef, es, candle.close);
 
       const candidate = evaluateCandleEntryAt({
+        timeframe,
         candles: closedKlines,
         index: i,
         indexToBar,
@@ -1117,6 +1291,7 @@ export function evaluateBillWilliamsSignals(
   }
 
   const historicalStats = runHistoricalBacktest({
+    timeframe,
     closedKlines,
     closedMacro,
     indexToBar,
@@ -1133,6 +1308,7 @@ export function evaluateBillWilliamsSignals(
   });
 
   const candidate = evaluateCandleEntryAt({
+    timeframe,
     candles: closedKlines,
     index: latestIdx,
     indexToBar,
@@ -1149,8 +1325,8 @@ export function evaluateBillWilliamsSignals(
   });
 
   const poorHistoricalEdge =
-    historicalStats.trades >= 3 &&
-    (historicalStats.winRate < 46 || (historicalStats.winRate <= 52 && historicalStats.netPnlPct <= -0.25));
+    historicalStats.trades >= 4 &&
+    (historicalStats.winRate < 42 || (historicalStats.winRate <= 48 && historicalStats.netPnlPct <= -0.5));
 
   let pendingSignal: SignalAction | null = candidate.signal;
   let signalScore = candidate.score;
@@ -1265,31 +1441,52 @@ export function evaluateBillWilliamsSignals(
       adxNotCollapsing &&
       !poorHistoricalEdge
     ) {
-      // Only confirm mature near-close EMA9/EMA20 pivot crosses with full macro alignment (never early wicks)
+      // Only confirm mature near-close EMA9/EMA20 pivots OR mature EMA9 Trend Pullbacks (<= 5m)
+      const isFastLiveTf = timeframe === '1m' || timeframe === '3m' || timeframe === '5m';
       const isLivePivotLong =
         Number.isFinite(emaQuick) &&
         Number.isFinite(emaFast) &&
         ((lastRaw.close > emaQuick && lastCandle.close <= emaQuick) ||
-          (lastRaw.close > emaFast && lastCandle.close <= emaFast));
+          (lastRaw.close > emaFast && lastCandle.close <= emaFast)) &&
+        (!Number.isFinite(ema200) || lastRaw.close >= ema200);
       const isLivePivotShort =
         Number.isFinite(emaQuick) &&
         Number.isFinite(emaFast) &&
         ((lastRaw.close < emaQuick && lastCandle.close >= emaQuick) ||
-          (lastRaw.close < emaFast && lastCandle.close >= emaFast));
+          (lastRaw.close < emaFast && lastCandle.close >= emaFast)) &&
+        (!Number.isFinite(ema200) || lastRaw.close <= ema200);
+
+      const isLiveDipLong =
+        isFastLiveTf &&
+        Number.isFinite(emaQuick) &&
+        Number.isFinite(emaFast) &&
+        Number.isFinite(emaSlow) &&
+        emaQuick > emaFast &&
+        emaFast >= emaSlow &&
+        lastCandle.close < lastCandle.open &&
+        lastRaw.low <= emaQuick * 1.0025;
+      const isLiveDipShort =
+        isFastLiveTf &&
+        Number.isFinite(emaQuick) &&
+        Number.isFinite(emaFast) &&
+        Number.isFinite(emaSlow) &&
+        emaQuick < emaFast &&
+        emaFast <= emaSlow &&
+        lastCandle.close > lastCandle.open &&
+        lastRaw.high >= emaQuick * 0.9975;
 
       if (
         macroTrend === 'BULLISH' &&
-        isLivePivotLong &&
-        (!Number.isFinite(ema200) || lastRaw.close >= ema200) &&
+        (isLivePivotLong || isLiveDipLong) &&
         adxPoint.diPlus > adxPoint.diMinus &&
         lastRaw.close > lastRaw.open &&
-        formingZone === 'GREEN' &&
+        (isLiveDipLong ? formingZone !== 'RED' : formingZone === 'GREEN') &&
         lastRaw.close > emaQuick &&
         lastRaw.close > emaFast &&
-        liveUpperWick <= liveBodyAbs * 0.40 &&
-        rsi >= 43 &&
+        liveUpperWick <= liveBodyAbs * 0.42 &&
+        rsi >= 44 &&
         rsi <= 64 &&
-        projectedVolRatio >= 1.05 &&
+        projectedVolRatio >= (isLiveDipLong ? 0.92 : 1.05) &&
         (resistanceLevel === null ||
           lastRaw.close >= resistanceLevel ||
           ((resistanceLevel - lastRaw.close) / lastRaw.close) * 100 >= minLiveRoomPct)
@@ -1304,7 +1501,7 @@ export function evaluateBillWilliamsSignals(
           closePrice: lastRaw.close,
           adx: adxPoint,
           volumeRatio: projectedVolRatio,
-          zone: 'GREEN',
+          zone: formingZone ?? 'GREY',
           rsi,
           cleanCandle: true,
           strongBody: true,
@@ -1316,17 +1513,16 @@ export function evaluateBillWilliamsSignals(
         }
       } else if (
         macroTrend === 'BEARISH' &&
-        isLivePivotShort &&
-        (!Number.isFinite(ema200) || lastRaw.close <= ema200) &&
+        (isLivePivotShort || isLiveDipShort) &&
         adxPoint.diMinus > adxPoint.diPlus &&
         lastRaw.close < lastRaw.open &&
-        formingZone === 'RED' &&
+        (isLiveDipShort ? formingZone !== 'GREEN' : formingZone === 'RED') &&
         lastRaw.close < emaQuick &&
         lastRaw.close < emaFast &&
-        liveLowerWick <= liveBodyAbs * 0.40 &&
-        rsi >= 34 &&
-        rsi <= 57 &&
-        projectedVolRatio >= 1.05 &&
+        liveLowerWick <= liveBodyAbs * 0.42 &&
+        rsi >= 35 &&
+        rsi <= 56 &&
+        projectedVolRatio >= (isLiveDipShort ? 0.92 : 1.05) &&
         (supportLevel === null ||
           lastRaw.close <= supportLevel ||
           ((lastRaw.close - supportLevel) / lastRaw.close) * 100 >= minLiveRoomPct)
@@ -1341,7 +1537,7 @@ export function evaluateBillWilliamsSignals(
           closePrice: lastRaw.close,
           adx: adxPoint,
           volumeRatio: projectedVolRatio,
-          zone: 'RED',
+          zone: formingZone ?? 'GREY',
           rsi,
           cleanCandle: true,
           strongBody: true,

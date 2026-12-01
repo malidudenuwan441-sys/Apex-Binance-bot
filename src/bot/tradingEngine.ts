@@ -403,8 +403,8 @@ export class TradingEngine extends EventEmitter {
     const hist = snapshot.historicalStats;
     const poorHistoricalEdge = Boolean(
       hist &&
-        hist.trades >= 3 &&
-        (hist.winRate < 48 || (hist.winRate <= 52 && hist.netPnlPct <= -0.15))
+        hist.trades >= 4 &&
+        (hist.winRate < 42 || (hist.winRate <= 48 && hist.netPnlPct <= -0.5))
     );
     if (poorHistoricalEdge) {
       return;
@@ -429,12 +429,12 @@ export class TradingEngine extends EventEmitter {
       snapshot.formingOpenPrice && snapshot.formingClosePrice && snapshot.formingOpenPrice > 0
         ? (Math.abs(snapshot.formingClosePrice - snapshot.formingOpenPrice) / snapshot.formingOpenPrice) * 100
         : 0;
-    const maxSingleCandleMovePct = Math.max(0.85, snapshot.atrPercent * 2.3);
+    const maxSingleCandleMovePct = Math.max(0.55, snapshot.atrPercent * 1.6);
 
     const livePriceRef = snapshot.formingClosePrice ?? snapshot.lastClosedPrice;
     const distFromEmaFastPct =
       snapshot.emaFast > 0 ? Math.abs((livePriceRef - snapshot.emaFast) / snapshot.emaFast) * 100 : 0;
-    const maxChasingDistPct = Math.max(0.4, snapshot.atrPercent * 1.4);
+    const maxChasingDistPct = Math.max(0.32, snapshot.atrPercent * 1.15);
     if (distFromEmaFastPct > maxChasingDistPct) {
       return;
     }
@@ -461,11 +461,21 @@ export class TradingEngine extends EventEmitter {
     const isStrongTvBuy = tv.rating5m === 'STRONG_BUY' && (tv.rating15m === 'BUY' || tv.rating15m === 'STRONG_BUY');
     const isStrongTvSell = tv.rating5m === 'STRONG_SELL' && (tv.rating15m === 'SELL' || tv.rating15m === 'STRONG_SELL');
 
+    // Require a fresh EMA20 break or open-near-EMA20 launch (never chase mid-trend spike tops!)
+    const freshBreakUp =
+      snapshot.lastClosedPrice <= snapshot.emaFast ||
+      (snapshot.formingOpenPrice !== null && snapshot.formingOpenPrice <= snapshot.emaFast * 1.0015);
+    const freshBreakDown =
+      snapshot.lastClosedPrice >= snapshot.emaFast ||
+      (snapshot.formingOpenPrice !== null && snapshot.formingOpenPrice >= snapshot.emaFast * 0.9985);
+
     const liveBrokenUp =
+      freshBreakUp &&
       snapshot.formingClosePrice !== null &&
       snapshot.formingClosePrice > snapshot.emaFast &&
       snapshot.formingClosePrice > snapshot.emaSlow;
     const liveBrokenDown =
+      freshBreakDown &&
       snapshot.formingClosePrice !== null &&
       snapshot.formingClosePrice < snapshot.emaFast &&
       snapshot.formingClosePrice < snapshot.emaSlow;
@@ -473,7 +483,7 @@ export class TradingEngine extends EventEmitter {
     const trendLongOk =
       isStrongTvBuy &&
       bullFlowConfirmed &&
-      (snapshot.signalScore ?? 0) >= 66 &&
+      (snapshot.signalScore ?? 0) >= 68 &&
       snapshot.macroTrend === 'BULLISH' &&
       snapshot.regime === 'TRENDING_UP' &&
       liveBrokenUp;
@@ -485,7 +495,7 @@ export class TradingEngine extends EventEmitter {
       formingMovePct >= Math.max(0.08, snapshot.atrPercent * 0.35) &&
       formingMovePct < maxSingleCandleMovePct &&
       snapshot.rsi >= 43 &&
-      snapshot.rsi <= 65 &&
+      snapshot.rsi <= 63 &&
       hasLongRoom
     ) {
       snapshot.liveSignal = 'BUY';
@@ -497,7 +507,7 @@ export class TradingEngine extends EventEmitter {
     const trendShortOk =
       isStrongTvSell &&
       bearFlowConfirmed &&
-      (snapshot.signalScore ?? 0) >= 66 &&
+      (snapshot.signalScore ?? 0) >= 68 &&
       snapshot.macroTrend === 'BEARISH' &&
       snapshot.regime === 'TRENDING_DOWN' &&
       liveBrokenDown;
@@ -508,7 +518,7 @@ export class TradingEngine extends EventEmitter {
       formingDown &&
       formingMovePct >= Math.max(0.08, snapshot.atrPercent * 0.35) &&
       formingMovePct < maxSingleCandleMovePct &&
-      snapshot.rsi >= 34 &&
+      snapshot.rsi >= 36 &&
       snapshot.rsi <= 57 &&
       hasShortRoom
     ) {
@@ -1329,7 +1339,11 @@ export class TradingEngine extends EventEmitter {
         continue;
       }
       const hist = snap.historicalStats;
-      const poorHist = Boolean(hist && hist.trades >= 3 && (hist.winRate < 48 || hist.netPnlPct < 0));
+      const poorHist = Boolean(
+        hist &&
+          hist.trades >= 4 &&
+          (hist.winRate < 42 || (hist.winRate <= 48 && hist.netPnlPct <= -0.5))
+      );
       if (poorHist || snap.atrPercent < 0.15 || (snap.adx ?? 0) < 18 || (snap.volumeRatio ?? 1) > 3.0) {
         continue;
       }

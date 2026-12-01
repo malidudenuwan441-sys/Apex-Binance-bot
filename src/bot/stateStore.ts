@@ -5,7 +5,17 @@ import { botLogger } from './logger.ts';
 import type { BotState, CandleTimeframe, MarketType } from './types.ts';
 
 const ALLOWED_TIMEFRAMES = new Set<CandleTimeframe>(['1m', '3m', '5m', '15m', '30m', '1h', '4h']);
-export const DEFAULT_WATCHLIST_SYMBOLS = ['SOLUSDT', 'XRPUSDT', 'DOGEUSDT', 'ADAUSDT', 'BNBUSDT'];
+const LEGACY_DEFAULT_WATCHLIST = ['SOLUSDT', 'XRPUSDT', 'DOGEUSDT', 'ADAUSDT', 'BNBUSDT'];
+export const DEFAULT_WATCHLIST_SYMBOLS = [
+  'SOLUSDT',
+  'XRPUSDT',
+  'DOGEUSDT',
+  'ADAUSDT',
+  'BNBUSDT',
+  'ETHUSDT',
+  'SUIUSDT',
+  'LINKUSDT',
+];
 
 const STATE_FILE = process.env.STATE_FILE
   ? path.resolve(process.env.STATE_FILE)
@@ -184,7 +194,11 @@ export function loadBotState(): BotState {
           .filter((s) => /^[A-Z0-9]{4,20}$/.test(s))
       )
     );
-    merged.watchlistSymbols = cleanList.length > 0 ? cleanList : [...DEFAULT_WATCHLIST_SYMBOLS];
+    const isExactLegacyDefault =
+      cleanList.length === LEGACY_DEFAULT_WATCHLIST.length &&
+      LEGACY_DEFAULT_WATCHLIST.every((sym, idx) => cleanList[idx] === sym);
+    merged.watchlistSymbols =
+      cleanList.length === 0 || isExactLegacyDefault ? [...DEFAULT_WATCHLIST_SYMBOLS] : cleanList;
     merged.profitLockTier = merged.inPosition
       ? (Math.max(0, Math.min(4, Number(merged.profitLockTier) || (merged.trailingArmed ? 1 : 0))) as 0 | 1 | 2 | 3 | 4)
       : 0;
