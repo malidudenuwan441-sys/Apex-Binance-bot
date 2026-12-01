@@ -620,8 +620,10 @@ function evaluateCandleEntryAt(params: {
   const roomToSupPct =
     support !== null && lastCandle.close > 0 ? ((lastCandle.close - support) / lastCandle.close) * 100 : 99;
 
-  const hasLongRoom = roomToResPct >= minRoomPct || volumeRatio >= 1.35;
-  const hasShortRoom = roomToSupPct >= minRoomPct || volumeRatio >= 1.35;
+  const hasLongRoom =
+    roomToResPct >= minRoomPct || volumeRatio >= 1.35 || (adx.adx >= 25 && volumeRatio >= 1.15);
+  const hasShortRoom =
+    roomToSupPct >= minRoomPct || volumeRatio >= 1.35 || (adx.adx >= 25 && volumeRatio >= 1.15);
 
   let rawSignal: SignalAction | null = null;
   let setupLabel: string | null = null;
@@ -773,6 +775,16 @@ function evaluateCandleEntryAt(params: {
 
   // Trend Continuation Setups (<= 5m): EMA9 Trend Pullback Bounce & EMA9 Engulfing Reclaim
   const isFastContinuationTf = timeframe === '1m' || timeframe === '3m' || timeframe === '5m';
+  const prev2Candle = candles[index - 2];
+  const hadRecentBearPullback =
+    prevCandle.close > prevCandle.open ||
+    (prev2Candle !== undefined && prev2Candle.close > prev2Candle.open);
+  const hadRecentBullPullback =
+    prevCandle.close < prevCandle.open ||
+    (prev2Candle !== undefined && prev2Candle.close < prev2Candle.open);
+  const bullTrendRsiMax = adx.adx >= 20 ? 69 : 65;
+  const bearTrendRsiMin = adx.adx >= 20 ? 31 : 35;
+
   if (!rawSignal && isFastContinuationTf) {
     if (
       notBlowOffVol &&
@@ -782,7 +794,7 @@ function evaluateCandleEntryAt(params: {
       Number.isFinite(emaSlow) &&
       emaQuick > emaFast &&
       emaFast >= emaSlow &&
-      prevCandle.close < prevCandle.open &&
+      hadRecentBullPullback &&
       lastCandle.low <= emaQuick * 1.0025 &&
       lastCandle.close > emaQuick &&
       lastCandle.close > emaFast &&
@@ -793,7 +805,7 @@ function evaluateCandleEntryAt(params: {
       adx.diPlus > adx.diMinus &&
       volumeRatio >= 0.85 &&
       rsi >= 44 &&
-      rsi <= 65
+      rsi <= bullTrendRsiMax
     ) {
       if (!hasLongRoom) {
         blockReason = `Blocked EMA9 Dip Bounce BUY near resistance ($${resistance?.toFixed(2)})`;
@@ -809,7 +821,7 @@ function evaluateCandleEntryAt(params: {
       Number.isFinite(emaSlow) &&
       emaQuick < emaFast &&
       emaFast <= emaSlow &&
-      prevCandle.close > prevCandle.open &&
+      hadRecentBearPullback &&
       lastCandle.high >= emaQuick * 0.9975 &&
       lastCandle.close < emaQuick &&
       lastCandle.close < emaFast &&
@@ -819,7 +831,7 @@ function evaluateCandleEntryAt(params: {
       adx.adx >= 16 &&
       adx.diMinus > adx.diPlus &&
       volumeRatio >= 0.85 &&
-      rsi >= 35 &&
+      rsi >= bearTrendRsiMin &&
       rsi <= 56
     ) {
       if (!hasShortRoom) {
@@ -835,7 +847,7 @@ function evaluateCandleEntryAt(params: {
       Number.isFinite(emaFast) &&
       prevCandle.close < prevCandle.open &&
       lastCandle.close > lastCandle.open &&
-      lastCandle.close > prevCandle.open &&
+      lastCandle.close >= prevCandle.open * 0.9998 &&
       lastCandle.close > emaQuick &&
       lastCandle.close > emaFast &&
       Math.abs(distPct) < atrPercent * 1.35 &&
@@ -843,9 +855,9 @@ function evaluateCandleEntryAt(params: {
       bar.zone !== 'RED' &&
       adx.adx >= 16 &&
       adx.diPlus >= adx.diMinus * 0.95 &&
-      volumeRatio >= 1.0 &&
+      volumeRatio >= 0.95 &&
       rsi >= 42 &&
-      rsi <= 65
+      rsi <= bullTrendRsiMax
     ) {
       if (!hasLongRoom) {
         blockReason = `Blocked EMA9 Engulfing BUY near resistance ($${resistance?.toFixed(2)})`;
@@ -860,7 +872,7 @@ function evaluateCandleEntryAt(params: {
       Number.isFinite(emaFast) &&
       prevCandle.close > prevCandle.open &&
       lastCandle.close < lastCandle.open &&
-      lastCandle.close < prevCandle.open &&
+      lastCandle.close <= prevCandle.open * 1.0002 &&
       lastCandle.close < emaQuick &&
       lastCandle.close < emaFast &&
       Math.abs(distPct) < atrPercent * 1.35 &&
@@ -868,8 +880,8 @@ function evaluateCandleEntryAt(params: {
       bar.zone !== 'GREEN' &&
       adx.adx >= 16 &&
       adx.diMinus >= adx.diPlus * 0.95 &&
-      volumeRatio >= 1.0 &&
-      rsi >= 35 &&
+      volumeRatio >= 0.95 &&
+      rsi >= bearTrendRsiMin &&
       rsi <= 58
     ) {
       if (!hasShortRoom) {
@@ -883,6 +895,8 @@ function evaluateCandleEntryAt(params: {
 
   // Trend Pullback Hi/Lo Breakout (works cleanly on both 5m & 15m strong macro trends)
   if (!rawSignal) {
+    const bullZoneOk = bar.zone === 'GREEN' || (bar.zone !== 'RED' && adx.adx >= 22 && bodyRatio >= 0.55);
+    const bearZoneOk = bar.zone === 'RED' || (bar.zone !== 'GREEN' && adx.adx >= 22 && bodyRatio >= 0.55);
     if (
       notBlowOffVol &&
       macroTrend === 'BULLISH' &&
@@ -891,17 +905,17 @@ function evaluateCandleEntryAt(params: {
       Number.isFinite(emaSlow) &&
       emaQuick > emaFast &&
       emaFast >= emaSlow &&
-      prevCandle.close < prevCandle.open &&
+      hadRecentBullPullback &&
       lastCandle.close > prevCandle.high &&
       lastCandle.close > emaQuick &&
       cleanBullCandle &&
       bodyRatio >= 0.45 &&
-      bar.zone === 'GREEN' &&
+      bullZoneOk &&
       adx.adx >= 17 &&
       adx.diPlus > adx.diMinus &&
-      volumeRatio >= 1.0 &&
+      volumeRatio >= 0.95 &&
       rsi >= 45 &&
-      rsi <= 65
+      rsi <= bullTrendRsiMax
     ) {
       if (!hasLongRoom) {
         blockReason = `Blocked Trend Pullback Breakout BUY near resistance ($${resistance?.toFixed(2)})`;
@@ -917,16 +931,16 @@ function evaluateCandleEntryAt(params: {
       Number.isFinite(emaSlow) &&
       emaQuick < emaFast &&
       emaFast <= emaSlow &&
-      prevCandle.close > prevCandle.open &&
+      hadRecentBearPullback &&
       lastCandle.close < prevCandle.low &&
       lastCandle.close < emaQuick &&
       cleanBearCandle &&
       bodyRatio >= 0.45 &&
-      bar.zone === 'RED' &&
+      bearZoneOk &&
       adx.adx >= 17 &&
       adx.diMinus > adx.diPlus &&
-      volumeRatio >= 1.0 &&
-      rsi >= 35 &&
+      volumeRatio >= 0.95 &&
+      rsi >= bearTrendRsiMin &&
       rsi <= 55
     ) {
       if (!hasShortRoom) {

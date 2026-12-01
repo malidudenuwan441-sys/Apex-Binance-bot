@@ -1202,13 +1202,13 @@ export class BinanceClient {
     else if (takerBuySellRatio <= 0.82) consensusScore -= 45;
     else if (takerBuySellRatio <= 0.95) consensusScore -= 22;
 
-    // 2. Binance Top Trader Positioning (±25, dampened when opposing live taker flow)
+    // 2. Binance Top Trader Positioning (±16, dampened when opposing live taker flow or falling OI)
     const liveSellersActive = takerBuySellRatio < 0.98;
     const liveBuyersActive = takerBuySellRatio > 1.02;
-    if (topTraderRatio >= 1.35) consensusScore += liveSellersActive ? 10 : 25;
-    else if (topTraderRatio >= 1.1) consensusScore += liveSellersActive ? 5 : 12;
-    else if (topTraderRatio <= 0.74) consensusScore -= liveBuyersActive ? 10 : 25;
-    else if (topTraderRatio <= 0.9) consensusScore -= liveBuyersActive ? 5 : 12;
+    if (topTraderRatio >= 1.5) consensusScore += liveSellersActive ? 6 : 16;
+    else if (topTraderRatio >= 1.2) consensusScore += liveSellersActive ? 3 : 8;
+    else if (topTraderRatio <= 0.68) consensusScore -= liveBuyersActive ? 6 : 16;
+    else if (topTraderRatio <= 0.85) consensusScore -= liveBuyersActive ? 3 : 8;
 
     // 3. Futures Open Interest (OI) Trend Confirmation (±12)
     // Rising OI + aggressive taker flow confirms genuine trend participation; falling OI signals short-covering/unwind
