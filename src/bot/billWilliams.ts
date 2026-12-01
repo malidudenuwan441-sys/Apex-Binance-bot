@@ -214,15 +214,23 @@ function computeAdxSeries(candles: KlineCandle[], period = 14): AdxPoint[] {
   return out;
 }
 
-function computeVolumeRatioAt(candles: KlineCandle[], index: number, period = 20): number {
-  if (index < period) {
+function computeVolumeRatioAt(candles: KlineCandle[], index: number, period = 12): number {
+  const win = Math.min(period, index);
+  if (win < 6) {
     return 1;
   }
-  let sum = 0;
-  for (let i = index - period; i < index; i++) {
-    sum += candles[i].volume;
+  const slice: number[] = [];
+  for (let i = index - win; i < index; i++) {
+    slice.push(candles[i].volume);
   }
-  const avg = sum / period;
+  slice.sort((a, b) => a - b);
+  // Drop top 2 outlier volume spikes so a single liquidation/news spike does not starve entries for hours
+  const trimCount = Math.max(4, slice.length - 2);
+  let sum = 0;
+  for (let i = 0; i < trimCount; i++) {
+    sum += slice[i];
+  }
+  const avg = sum / trimCount;
   if (avg <= 0) {
     return 1;
   }
@@ -570,7 +578,7 @@ function evaluateCandleEntryAt(params: {
   const rsi = rsiSeries[index];
   const atrPercent = atrSeries[index];
   const adx = adxSeries[index] || { adx: 0, diPlus: 0, diMinus: 0 };
-  const volumeRatio = computeVolumeRatioAt(candles, index, 20);
+  const volumeRatio = computeVolumeRatioAt(candles, index);
   const { support, resistance } = computeSupportResistance(candles, index, 64);
 
   if (atrPercent < minTradableAtr) {
@@ -621,9 +629,21 @@ function evaluateCandleEntryAt(params: {
     support !== null && lastCandle.close > 0 ? ((lastCandle.close - support) / lastCandle.close) * 100 : 99;
 
   const hasLongRoom =
-    roomToResPct >= minRoomPct || volumeRatio >= 1.35 || (adx.adx >= 25 && volumeRatio >= 1.15);
+    roomToResPct >= minRoomPct ||
+    volumeRatio >= 1.35 ||
+    (adx.adx >= 25 && volumeRatio >= 1.15) ||
+    (macroTrend === 'BULLISH' &&
+      bodyRatio >= 0.65 &&
+      volumeRatio >= 1.2 &&
+      roomToResPct >= minRoomPct * 0.4);
   const hasShortRoom =
-    roomToSupPct >= minRoomPct || volumeRatio >= 1.35 || (adx.adx >= 25 && volumeRatio >= 1.15);
+    roomToSupPct >= minRoomPct ||
+    volumeRatio >= 1.35 ||
+    (adx.adx >= 25 && volumeRatio >= 1.15) ||
+    (macroTrend === 'BEARISH' &&
+      bodyRatio >= 0.65 &&
+      volumeRatio >= 1.2 &&
+      roomToSupPct >= minRoomPct * 0.4);
 
   let rawSignal: SignalAction | null = null;
   let setupLabel: string | null = null;
@@ -776,12 +796,17 @@ function evaluateCandleEntryAt(params: {
   // Trend Continuation Setups (<= 5m): EMA9 Trend Pullback Bounce & EMA9 Engulfing Reclaim
   const isFastContinuationTf = timeframe === '1m' || timeframe === '3m' || timeframe === '5m';
   const prev2Candle = candles[index - 2];
+  const prevRange = Math.max(0, prevCandle.high - prevCandle.low);
+  const prevIsPauseDoji =
+    prevRange > 0 && Math.abs(prevCandle.close - prevCandle.open) / prevRange <= 0.18;
   const hadRecentBearPullback =
     prevCandle.close > prevCandle.open ||
-    (prev2Candle !== undefined && prev2Candle.close > prev2Candle.open);
+    (prev2Candle !== undefined && prev2Candle.close > prev2Candle.open) ||
+    (prevIsPauseDoji && adx.adx >= 18 && bar.zone === 'RED' && bodyRatio >= 0.6 && volumeRatio >= 1.15);
   const hadRecentBullPullback =
     prevCandle.close < prevCandle.open ||
-    (prev2Candle !== undefined && prev2Candle.close < prev2Candle.open);
+    (prev2Candle !== undefined && prev2Candle.close < prev2Candle.open) ||
+    (prevIsPauseDoji && adx.adx >= 18 && bar.zone === 'GREEN' && bodyRatio >= 0.6 && volumeRatio >= 1.15);
   const bullTrendRsiMax = adx.adx >= 20 ? 69 : 65;
   const bearTrendRsiMin = adx.adx >= 20 ? 31 : 35;
 
@@ -1372,7 +1397,7 @@ export function evaluateBillWilliamsSignals(
   const rsi = rsiSeries[latestIdx];
   const atrPercent = atrSeries[latestIdx];
   const adxPoint = adxSeries[latestIdx] || { adx: 0, diPlus: 0, diMinus: 0 };
-  const volumeRatio = computeVolumeRatioAt(closedKlines, latestIdx, 20);
+  const volumeRatio = computeVolumeRatioAt(closedKlines, latestIdx);
   const { support: supportLevel, resistance: resistanceLevel } = computeSupportResistance(
     closedKlines,
     latestIdx,
@@ -1548,7 +1573,7 @@ export function evaluateBillWilliamsSignals(
     const liveBodyAbs = Math.abs(lastRaw.close - lastRaw.open);
     const projectedVolRatio =
       elapsedMs > 10_000
-        ? Math.max(volumeRatio, computeVolumeRatioAt([...closedKlines, lastRaw], closedKlines.length, 20))
+        ? Math.max(volumeRatio, computeVolumeRatioAt([...closedKlines, lastRaw], closedKlines.length))
         : volumeRatio;
 
     const prevAdxObj = adxSeries[Math.max(0, latestIdx - 1)] || adxPoint;

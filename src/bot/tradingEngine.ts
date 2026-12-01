@@ -470,9 +470,13 @@ export class TradingEngine extends EventEmitter {
 
     // Require BOTH TradingView AND live Binance Taker Flow / Consensus to agree — never fight flow!
     const bullFlowConfirmed =
-      ext.bias === 'BULLISH' && ext.takerBuySellRatio >= 1.12 && ext.consensusScore >= 15;
+      (ext.bias === 'BULLISH' || ext.consensusScore >= 12) &&
+      ext.takerBuySellRatio >= 1.12 &&
+      ext.consensusScore >= 12;
     const bearFlowConfirmed =
-      ext.bias === 'BEARISH' && ext.takerBuySellRatio <= 0.88 && ext.consensusScore <= -15;
+      (ext.bias === 'BEARISH' || ext.consensusScore <= -12) &&
+      ext.takerBuySellRatio <= 0.88 &&
+      ext.consensusScore <= -12;
 
     const isStrongTvBuy = tv.rating5m === 'STRONG_BUY' && (tv.rating15m === 'BUY' || tv.rating15m === 'STRONG_BUY');
     const isStrongTvSell = tv.rating5m === 'STRONG_SELL' && (tv.rating15m === 'SELL' || tv.rating15m === 'STRONG_SELL');
