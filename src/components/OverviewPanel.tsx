@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Calendar, ExternalLink, Newspaper, Pause, Play, RefreshCw, RotateCcw, Square, Trash2, XCircle, Zap } from 'lucide-react';
 import { computeProfitLock } from '../bot/profitLock.ts';
+import type { ThemeMode } from '../theme';
 import type { CandleTimeframe, ExitReason, MarketRegime, StatusResponse } from '../types';
 import { LiveCandlestickChart } from './LiveCandlestickChart';
 
 interface OverviewPanelProps {
   status: StatusResponse;
+  theme: ThemeMode;
   actionBanner: string | null;
   onStart: () => Promise<void>;
   onStop: () => Promise<void>;
@@ -98,13 +100,13 @@ function formatRelativeTime(iso: string, nowMs: number): string {
 function formatRegimeLabel(regime: MarketRegime): { text: string; tone: string } {
   switch (regime) {
     case 'TRENDING_UP':
-      return { text: 'Uptrend (LONG Eligible)', tone: 'text-emerald-700' };
+      return { text: 'Uptrend (LONG Eligible)', tone: 'text-emerald-700 dark:text-emerald-400' };
     case 'TRENDING_DOWN':
-      return { text: 'Downtrend (SHORT Eligible)', tone: 'text-red-600' };
+      return { text: 'Downtrend (SHORT Eligible)', tone: 'text-red-600 dark:text-red-400' };
     case 'LOW_VOLATILITY':
-      return { text: 'Low Volatility (Capital Guard)', tone: 'text-amber-700' };
+      return { text: 'Low Volatility (Capital Guard)', tone: 'text-amber-700 dark:text-amber-400' };
     default:
-      return { text: 'Sideways Chop (Filtered)', tone: 'text-slate-600' };
+      return { text: 'Sideways Chop (Filtered)', tone: 'text-slate-600 dark:text-slate-400' };
   }
 }
 
@@ -119,6 +121,7 @@ function getMacroTfLabel(primary: CandleTimeframe): CandleTimeframe {
 
 export function OverviewPanel({
   status,
+  theme,
   actionBanner,
   onStart,
   onStop,
@@ -284,32 +287,32 @@ export function OverviewPanel({
   return (
     <div className="space-y-6">
       {/* Live Bot Control Bar & Trade Allocation */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-3">
               <h2
                 className={`text-base font-semibold ${
                   !state.botRunning
-                    ? 'text-slate-700'
+                    ? 'text-slate-700 dark:text-slate-300'
                     : state.paused
-                      ? 'text-amber-700'
-                      : 'text-emerald-700'
+                      ? 'text-amber-700 dark:text-amber-400'
+                      : 'text-emerald-700 dark:text-emerald-400'
                 }`}
               >
                 {engineHeadline}
               </h2>
-              <span className="text-xs font-mono text-slate-500">
+              <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
                 {state.symbol} · Auto {state.timeframe}+{indicator?.macroTimeframe || getMacroTfLabel(state.timeframe)} ·{' '}
                 {state.marketType === 'FUTURES' ? `Futures ${state.leverage}x` : 'Spot'} ({environment.executionMode}) ·{' '}
-                <span className={market.streamConnected ? 'text-emerald-700 font-semibold' : 'text-amber-700'}>
+                <span className={market.streamConnected ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-amber-700 dark:text-amber-400'}>
                   {market.streamConnected ? 'LIVE WS 0ms' : 'Syncing'}
                 </span>
               </span>
             </div>
-            <p className="text-xs text-slate-500 mt-1">{nextActionHint}</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">{nextActionHint}</p>
             {actionBanner && (
-              <p className="text-xs font-medium text-slate-800 mt-2 bg-slate-100 border border-slate-200 rounded-lg px-3 py-1.5 inline-block">
+              <p className="text-xs font-medium text-slate-800 dark:text-slate-200 mt-2 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 inline-block">
                 {actionBanner}
               </p>
             )}
@@ -320,7 +323,7 @@ export function OverviewPanel({
               type="button"
               onClick={onStart}
               disabled={actionLoading || state.botRunning}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <Play className="w-3.5 h-3.5" />
               Start
@@ -330,7 +333,7 @@ export function OverviewPanel({
               type="button"
               onClick={onStop}
               disabled={actionLoading || (!state.botRunning && !state.inPosition)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 disabled:bg-slate-200 disabled:text-slate-400 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <Square className="w-3.5 h-3.5" />
               Stop
@@ -343,7 +346,7 @@ export function OverviewPanel({
               className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50 ${
                 state.paused
                   ? 'bg-amber-600 hover:bg-amber-700 text-white border-amber-600'
-                  : 'bg-white hover:bg-slate-50 text-slate-800 border-slate-300'
+                  : 'bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 border-slate-300 dark:border-slate-700'
               }`}
             >
               {state.paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
@@ -359,7 +362,7 @@ export function OverviewPanel({
               }}
               disabled={actionLoading}
               title="Reset stuck positions, locks, and logs (keeps PnL, daily guard & closed trade history)"
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               Reset
@@ -413,12 +416,12 @@ export function OverviewPanel({
           const newsEventEnabled = state.newsEventTradingEnabled !== false;
 
           return (
-            <div className="mt-4 pt-4 border-t border-slate-200 space-y-3">
+            <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
               {/* 1-Click Coin Switcher Row */}
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-[11px] font-medium text-slate-500 whitespace-nowrap">Switch Coin</span>
-                  <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">Switch Coin</span>
+                  <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
                     {allCoins.map((sym) => {
                       const active = sym === state.symbol;
                       return (
@@ -433,8 +436,8 @@ export function OverviewPanel({
                           }}
                           className={`px-2.5 py-1 text-xs font-mono font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50 ${
                             active
-                              ? 'bg-slate-900 text-white shadow-sm'
-                              : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
+                              ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 shadow-sm'
+                              : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-white/70 dark:hover:bg-slate-700/70'
                           }`}
                         >
                           {sym.replace('USDT', '')}
@@ -462,12 +465,12 @@ export function OverviewPanel({
                       onChange={(e) => setCustomCoin(e.target.value.toUpperCase())}
                       placeholder="SUI / AVAX"
                       aria-label="Add custom coin"
-                      className="h-7 w-24 px-2 text-xs font-mono bg-white border border-slate-300 rounded-md text-slate-900 disabled:bg-slate-100"
+                      className="h-7 w-24 px-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 disabled:bg-slate-100 dark:disabled:bg-slate-800"
                     />
                     <button
                       type="submit"
                       disabled={actionLoading || state.inPosition || customCoin.trim().length < 2}
-                      className="h-7 px-2.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-md disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
+                      className="h-7 px-2.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-md disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
                     >
                       Go
                     </button>
@@ -481,8 +484,8 @@ export function OverviewPanel({
                     onClick={() => onUpdateConfig({ newsEventTradingEnabled: !newsEventEnabled })}
                     className={`h-8 px-3 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50 ${
                       newsEventEnabled
-                        ? 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
-                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                        ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/60'
+                        : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
                     }`}
                   >
                     News &amp; Event Mode: {newsEventEnabled ? 'ON' : 'OFF'}
@@ -494,8 +497,8 @@ export function OverviewPanel({
                     onClick={() => onUpdateConfig({ autoRotateCoins: !autoRotate })}
                     className={`h-8 px-3 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50 ${
                       autoRotate
-                        ? 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
-                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                        ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/60'
+                        : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
                     }`}
                   >
                     Auto-Switch Coins: {autoRotate ? 'ON' : 'OFF'}
@@ -505,8 +508,8 @@ export function OverviewPanel({
 
               {/* 1-Click Strategy Timeframe Switcher Row */}
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[11px] font-medium text-slate-500 whitespace-nowrap">Timeframe</span>
-                <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">Timeframe</span>
+                <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
                   {TIMEFRAME_OPTIONS.map((tf) => {
                     const active = tf === state.timeframe;
                     return (
@@ -521,8 +524,8 @@ export function OverviewPanel({
                         }}
                         className={`px-2.5 py-1 text-xs font-mono font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50 ${
                           active
-                            ? 'bg-slate-900 text-white shadow-sm'
-                            : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
+                            ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 shadow-sm'
+                            : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-white/70 dark:hover:bg-slate-700/70'
                         }`}
                       >
                         {tf}
@@ -530,7 +533,7 @@ export function OverviewPanel({
                     );
                   })}
                 </div>
-                <span className="text-[11px] text-slate-500 font-mono">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
                   Macro: {indicator?.macroTimeframe || getMacroTfLabel(state.timeframe)}
                 </span>
               </div>
@@ -539,7 +542,7 @@ export function OverviewPanel({
               <div className="flex flex-wrap items-end justify-between gap-3">
                 <div className="flex flex-wrap items-end gap-3">
                   <div>
-                    <label htmlFor="cfg-margin" className="block text-[11px] font-medium text-slate-500 mb-1">
+                    <label htmlFor="cfg-margin" className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
                       Margin (USDT)
                     </label>
                     <input
@@ -558,13 +561,13 @@ export function OverviewPanel({
                           setDraftOrderUsd(String(Number((m * effectiveLev).toFixed(2))));
                         }
                       }}
-                      className="h-8 w-24 px-2.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg text-slate-900"
+                      className="h-8 w-24 px-2.5 text-xs font-mono tabular-nums bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
                     />
                   </div>
 
                   {state.marketType === 'FUTURES' && (
                     <div>
-                      <label htmlFor="cfg-lev" className="block text-[11px] font-medium text-slate-500 mb-1">
+                      <label htmlFor="cfg-lev" className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
                         Leverage
                       </label>
                       <select
@@ -579,7 +582,7 @@ export function OverviewPanel({
                             setDraftOrderUsd(String(Number((m * nextLev).toFixed(2))));
                           }
                         }}
-                        className="h-8 px-2.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg text-slate-900"
+                        className="h-8 px-2.5 text-xs font-mono tabular-nums bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
                       >
                         {[1, 2, 3, 5, 10, 15, 20].map((lev) => (
                           <option key={lev} value={lev}>
@@ -591,7 +594,7 @@ export function OverviewPanel({
                   )}
 
                   <div>
-                    <label htmlFor="cfg-order-usd" className="block text-[11px] font-medium text-slate-500 mb-1">
+                    <label htmlFor="cfg-order-usd" className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
                       Trade Size ($ USD)
                     </label>
                     <input
@@ -610,12 +613,12 @@ export function OverviewPanel({
                           setDraftMargin(String(Number((usd / effectiveLev).toFixed(2))));
                         }
                       }}
-                      className="h-8 w-28 px-2.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg text-slate-900"
+                      className="h-8 w-28 px-2.5 text-xs font-mono tabular-nums bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
                     />
                   </div>
 
                   <div>
-                    <label htmlFor="cfg-daily-loss" className="block text-[11px] font-medium text-slate-500 mb-1">
+                    <label htmlFor="cfg-daily-loss" className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
                       Daily Loss Max ($)
                     </label>
                     <input
@@ -627,7 +630,7 @@ export function OverviewPanel({
                       value={draftMaxDailyLoss}
                       disabled={actionLoading}
                       onChange={(e) => setDraftMaxDailyLoss(e.target.value)}
-                      className="h-8 w-24 px-2.5 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-lg text-slate-900"
+                      className="h-8 w-24 px-2.5 text-xs font-mono tabular-nums bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
                     />
                   </div>
 
@@ -641,7 +644,7 @@ export function OverviewPanel({
                         maxDailyLossUsdt: validDailyLoss,
                       })
                     }
-                    className="h-8 px-3.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:bg-slate-200 disabled:text-slate-400 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    className="h-8 px-3.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
                   >
                     Apply Settings
                   </button>
@@ -649,7 +652,7 @@ export function OverviewPanel({
 
                 <div className="flex flex-wrap items-center justify-between gap-3 w-full">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[11px] font-medium text-slate-500 mr-1">Quick Trade Size:</span>
+                    <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mr-1">Quick Trade Size:</span>
                     {[5, 10, 25, 50, 100].map((presetUsd) => {
                       const activePreset = Math.abs(state.quoteAmountUsdt * (state.marketType === 'FUTURES' ? state.leverage : 1) - presetUsd) < 0.15;
                       return (
@@ -668,8 +671,8 @@ export function OverviewPanel({
                           }}
                           className={`h-7 px-2.5 text-xs font-mono font-medium rounded-md border transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
                             activePreset
-                              ? 'bg-slate-900 text-white border-slate-900'
-                              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                              ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100'
+                              : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
                           }`}
                         >
                           ${presetUsd}
@@ -678,25 +681,25 @@ export function OverviewPanel({
                     })}
                   </div>
 
-                  <div className="text-xs font-mono tabular-nums text-slate-500">
+                  <div className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
                     <span>
                       Margin ${validMargin.toFixed(2)} × {effectiveLev}x = ${effOrder.toFixed(2)} USDT
                     </span>
                     <span aria-hidden="true"> · </span>
-                    <span className={effOrder > 0 && effOrder < minSymNotional ? 'text-amber-700 font-semibold' : ''}>
+                    <span className={effOrder > 0 && effOrder < minSymNotional ? 'text-amber-700 dark:text-amber-400 font-semibold' : ''}>
                       {state.symbol} min ${minSymNotional}
                       {effOrder > 0 && effOrder < minSymNotional ? ' (Below Binance min)' : ''}
                     </span>
                     {validMargin > 0 && validMargin < 0.25 && (
                       <>
                         <span aria-hidden="true"> · </span>
-                        <span className="text-red-600 font-semibold">Min margin $0.25</span>
+                        <span className="text-red-600 dark:text-red-400 font-semibold">Min margin $0.25</span>
                       </>
                     )}
                     {validDailyLoss > 0 && validDailyLoss < 0.5 && (
                       <>
                         <span aria-hidden="true"> · </span>
-                        <span className="text-red-600 font-semibold">Min daily cap $0.50</span>
+                        <span className="text-red-600 dark:text-red-400 font-semibold">Min daily cap $0.50</span>
                       </>
                     )}
                     {autoRotate && (
@@ -708,7 +711,7 @@ export function OverviewPanel({
                     {state.inPosition && (
                       <>
                         <span aria-hidden="true"> · </span>
-                        <span className="text-slate-400">Close position to switch coin</span>
+                        <span className="text-slate-400 dark:text-slate-500">Close position to switch coin</span>
                       </>
                     )}
                   </div>
@@ -723,12 +726,12 @@ export function OverviewPanel({
       {state.paused && (
         <div
           role="alert"
-          className="bg-red-50 border border-red-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+          className="bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
         >
           <div className="flex items-start gap-3">
-            <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+            <AlertTriangle className="w-5 h-5 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
             <div>
-              <h2 className="text-sm font-semibold text-red-900">
+              <h2 className="text-sm font-semibold text-red-900 dark:text-red-200">
                 Trading Paused —{' '}
                 {(state.dailyRealizedPnlUsdt ?? 0) <= -(state.maxDailyLossUsdt ?? 3)
                   ? 'Daily Max Loss Limit Reached'
@@ -736,7 +739,7 @@ export function OverviewPanel({
                     ? 'Consecutive Loss Limit Reached'
                     : 'Manual Pause Active'}
               </h2>
-              <p className="text-xs text-red-700 mt-1">
+              <p className="text-xs text-red-700 dark:text-red-300 mt-1">
                 {state.pauseReason ||
                   `Reached ${state.consecutiveLosses} of ${state.maxConsecutiveLosses} consecutive losses. New entries are blocked.`}
               </p>
@@ -755,19 +758,19 @@ export function OverviewPanel({
       )}
 
       {/* 5-Column KPI Strip */}
-      <div className="bg-white border border-slate-200 rounded-xl grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800">
         <div className="p-5">
-          <div className="text-xs font-medium text-slate-500">Bot State</div>
+          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Bot State</div>
           <div className="mt-2 flex items-baseline gap-2">
             <span
               className={`text-xl font-semibold ${
                 !state.botRunning
-                  ? 'text-slate-600'
+                  ? 'text-slate-600 dark:text-slate-400'
                   : state.paused
-                    ? 'text-red-600'
+                    ? 'text-red-600 dark:text-red-400'
                     : state.inPosition
-                      ? 'text-emerald-700'
-                      : 'text-slate-900'
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : 'text-slate-900 dark:text-slate-100'
               }`}
             >
               {!state.botRunning
@@ -778,26 +781,26 @@ export function OverviewPanel({
                     ? `${activeSide} Open`
                     : 'Watching'}
             </span>
-            <span className="text-xs text-slate-500 font-mono">{state.symbol}</span>
+            <span className="text-xs text-slate-500 dark:text-slate-400 font-mono">{state.symbol}</span>
           </div>
-          <div className="mt-1.5 text-xs text-slate-500">
+          <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
             {state.marketType === 'FUTURES' ? `Futures ${state.leverage}x` : 'Spot'} · {environment.executionMode} ·{' '}
             {state.quoteAmountUsdt} USDT
           </div>
         </div>
 
         <div className="p-5">
-          <div className="text-xs font-medium text-slate-500">
+          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
             Binance {environment.executionMode === 'LIVE' ? 'Live' : environment.executionMode === 'TESTNET' ? 'Demo' : 'Paper'} Wallet
           </div>
-          <div className="mt-2 text-xl font-semibold font-mono tabular-nums text-slate-900">
+          <div className="mt-2 text-xl font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
             {wallet && !wallet.error
               ? `$${wallet.totalBalance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
               : state.paperDryRun
                 ? 'Paper Mode'
                 : 'Unavailable'}
           </div>
-          <div className="mt-1.5 text-xs text-slate-500 font-mono tabular-nums truncate">
+          <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums truncate">
             {wallet && !wallet.error
               ? `Free $${wallet.availableBalance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} · Open ${wallet.unrealizedPnl >= 0 ? '+' : ''}${wallet.unrealizedPnl.toFixed(3)}`
               : wallet?.error
@@ -807,11 +810,11 @@ export function OverviewPanel({
         </div>
 
         <div className="p-5">
-          <div className="text-xs font-medium text-slate-500">Live Binance Price (0ms WS)</div>
-          <div className="mt-2 text-xl font-semibold font-mono tabular-nums text-slate-900">
+          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Live Binance Price (0ms WS)</div>
+          <div className="mt-2 text-xl font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
             {market.livePrice !== null ? `$${formatPrice(market.livePrice)}` : 'Unavailable'}
           </div>
-          <div className="mt-1.5 text-xs text-slate-500 truncate">
+          <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 truncate">
             {market.priceError
               ? market.priceError
               : market.filters
@@ -821,27 +824,27 @@ export function OverviewPanel({
         </div>
 
         <div className="p-5">
-          <div className="text-xs font-medium text-slate-500">Cumulative Realized Net PnL</div>
+          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Cumulative Realized Net PnL</div>
           <div
             className={`mt-2 text-xl font-semibold font-mono tabular-nums ${
               state.totalPnlUsdt > 0
-                ? 'text-emerald-700'
+                ? 'text-emerald-700 dark:text-emerald-400'
                 : state.totalPnlUsdt < 0
-                  ? 'text-red-600'
-                  : 'text-slate-900'
+                  ? 'text-red-600 dark:text-red-400'
+                  : 'text-slate-900 dark:text-slate-100'
             }`}
           >
             {state.totalPnlUsdt >= 0 ? '+' : ''}
             {state.totalPnlUsdt.toFixed(3)} USDT
           </div>
-          <div className="mt-1.5 text-xs text-slate-500 tabular-nums">
+          <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
             {state.totalTrades} closed trades · {winRate}% win rate
           </div>
         </div>
 
         <div className="p-5">
           <div className="flex items-center justify-between gap-2">
-            <div className="text-xs font-medium text-slate-500">Autonomous Risk Guard</div>
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">Autonomous Risk Guard</div>
             <button
               type="button"
               disabled={
@@ -856,7 +859,7 @@ export function OverviewPanel({
               }
               onClick={() => void onResetRiskGuard()}
               title="Reset consecutive losses and today's realized PnL guard"
-              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 border border-slate-200 disabled:opacity-40 disabled:cursor-not-allowed rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 disabled:opacity-40 disabled:cursor-not-allowed rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <RotateCcw className="w-3 h-3" />
               Reset
@@ -866,15 +869,15 @@ export function OverviewPanel({
             className={`mt-2 text-xl font-semibold font-mono tabular-nums ${
               (state.dailyRealizedPnlUsdt ?? 0) <= -(state.maxDailyLossUsdt ?? 3) ||
               state.consecutiveLosses >= state.maxConsecutiveLosses
-                ? 'text-red-600'
+                ? 'text-red-600 dark:text-red-400'
                 : (state.dailyRealizedPnlUsdt ?? 0) < 0 || state.consecutiveLosses > 0
-                  ? 'text-amber-600'
-                  : 'text-slate-900'
+                  ? 'text-amber-600 dark:text-amber-400'
+                  : 'text-slate-900 dark:text-slate-100'
             }`}
           >
             {state.consecutiveLosses} / {state.maxConsecutiveLosses} losses
           </div>
-          <div className="mt-1.5 text-xs text-slate-500 tabular-nums">
+          <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
             Today {(state.dailyRealizedPnlUsdt ?? 0) >= 0 ? '+' : ''}
             {(state.dailyRealizedPnlUsdt ?? 0).toFixed(2)} / -${(state.maxDailyLossUsdt ?? 3).toFixed(2)} cap · BTC &amp; Spread Guard ON
           </div>
@@ -882,13 +885,13 @@ export function OverviewPanel({
       </div>
 
       {/* Active Position & Real-Time Risk Monitor */}
-      <div className="bg-white border border-slate-200 rounded-xl p-6">
-        <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6">
+        <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
               Active Trade &amp; Real-Time Risk Monitor
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               Evaluated every live Binance tick (0ms) · State saved in state.json · Uptime {formatUptime(environment.uptimeSeconds)}
             </p>
           </div>
@@ -897,7 +900,7 @@ export function OverviewPanel({
               type="button"
               onClick={onRefresh}
               disabled={actionLoading}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <RefreshCw className="w-3.5 h-3.5" />
               Sync
@@ -907,7 +910,7 @@ export function OverviewPanel({
                 type="button"
                 onClick={() => setConfirmClose(true)}
                 disabled={actionLoading}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 rounded-lg hover:bg-red-100 dark:hover:bg-red-900/60 transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 <XCircle className="w-3.5 h-3.5" />
                 Close Position
@@ -929,7 +932,7 @@ export function OverviewPanel({
                 <button
                   type="button"
                   onClick={() => setConfirmClose(false)}
-                  className="px-3 py-1.5 text-xs font-medium text-slate-600 bg-slate-100 rounded-lg hover:bg-slate-200 cursor-pointer whitespace-nowrap"
+                  className="px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer whitespace-nowrap"
                 >
                   Cancel
                 </button>
@@ -941,64 +944,64 @@ export function OverviewPanel({
         {state.inPosition ? (
           <div className="pt-5 grid grid-cols-2 sm:grid-cols-4 gap-6">
             <div>
-              <div className="text-xs text-slate-500">Pair &amp; Direction</div>
-              <div className="mt-1 text-sm font-semibold font-mono text-slate-900">
+              <div className="text-xs text-slate-500 dark:text-slate-400">Pair &amp; Direction</div>
+              <div className="mt-1 text-sm font-semibold font-mono text-slate-900 dark:text-slate-100">
                 {state.symbol}{' '}
-                <span className={activeSide === 'LONG' ? 'text-emerald-700' : 'text-red-600'}>
+                <span className={activeSide === 'LONG' ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}>
                   {activeSide}
                 </span>
               </div>
-              <div className="mt-0.5 text-xs text-slate-500 font-mono">
+              <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-mono">
                 {state.marketType === 'FUTURES' ? `${state.leverage}x` : 'Spot'} · #{state.entryOrderId}
               </div>
             </div>
             <div>
-              <div className="text-xs text-slate-500">Entry Price</div>
-              <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-slate-900">
+              <div className="text-xs text-slate-500 dark:text-slate-400">Entry Price</div>
+              <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
                 ${formatPrice(state.entryPrice)}
               </div>
-              <div className="mt-0.5 text-xs text-slate-500 tabular-nums">{formatTime(state.entryTime)}</div>
+              <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">{formatTime(state.entryTime)}</div>
             </div>
             <div>
-              <div className="text-xs text-slate-500">Held Quantity</div>
-              <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-slate-900">
+              <div className="text-xs text-slate-500 dark:text-slate-400">Held Quantity</div>
+              <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
                 {state.heldQty}
               </div>
-              <div className="mt-0.5 text-xs text-slate-500 font-mono tabular-nums">
+              <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
                 Notional: {state.entryQuoteUsdt.toFixed(2)} USDT
               </div>
             </div>
             <div>
-              <div className="text-xs text-slate-500">Net Unrealized PnL (After Fees)</div>
+              <div className="text-xs text-slate-500 dark:text-slate-400">Net Unrealized PnL (After Fees)</div>
               <div
                 className={`mt-1 text-sm font-semibold font-mono tabular-nums ${
                   unrealizedPnlUsdt !== null && unrealizedPnlUsdt >= 0
-                    ? 'text-emerald-700'
-                    : 'text-red-600'
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-red-600 dark:text-red-400'
                 }`}
               >
                 {unrealizedPnlUsdt !== null
                   ? `${unrealizedPnlUsdt >= 0 ? '+' : ''}${unrealizedPnlUsdt.toFixed(3)} USDT`
                   : '—'}
               </div>
-              <div className="mt-0.5 text-xs text-slate-500 font-mono tabular-nums">
+              <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
                 {unrealizedPnlPct !== null
                   ? `${unrealizedPnlPct >= 0 ? '+' : ''}${unrealizedPnlPct.toFixed(2)}% ROI · Fee ~$${estRoundTripFeeUsdt.toFixed(3)}`
                   : 'Awaiting ticker'}
               </div>
             </div>
             <div>
-              <div className="text-xs text-slate-500">
+              <div className="text-xs text-slate-500 dark:text-slate-400">
                 {state.partialTpTaken ? 'Runner Breakeven Floor' : 'Auto Stop-Loss Trigger'}
               </div>
               <div
                 className={`mt-1 text-sm font-semibold font-mono tabular-nums ${
-                  state.partialTpTaken ? 'text-emerald-700' : 'text-red-600'
+                  state.partialTpTaken ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'
                 }`}
               >
                 ${formatPrice(stopTriggerPrice)}
               </div>
-              <div className="mt-0.5 text-xs text-slate-500 tabular-nums">
+              <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                 {state.partialTpTaken
                   ? `Fee-safe +${breakevenPct.toFixed(2)}% (TP1 +$${(state.partialTpRealizedUsdt ?? 0).toFixed(2)} banked)`
                   : distanceToStopPct !== null
@@ -1008,27 +1011,27 @@ export function OverviewPanel({
               </div>
             </div>
             <div>
-              <div className="text-xs text-slate-500">
+              <div className="text-xs text-slate-500 dark:text-slate-400">
                 {state.partialTpTaken ? 'Runner Target (TP2)' : 'TP1 (50%) / Full TP2'}
               </div>
-              <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-emerald-700">
+              <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
                 {!state.partialTpTaken && partialTpPrice !== null
                   ? `$${formatPrice(partialTpPrice)} → $${formatPrice(takeProfitTargetPrice)}`
                   : takeProfitTargetPrice !== null
                     ? `$${formatPrice(takeProfitTargetPrice)}`
                     : 'Dynamic'}
               </div>
-              <div className="mt-0.5 text-xs text-slate-500 tabular-nums">
+              <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                 {!state.partialTpTaken && (state.partialTakeProfitPercent ?? 0) > 0
                   ? `50% @ +${state.partialTakeProfitPercent}% · Runner +${state.takeProfitPercent}%`
                   : `+${state.takeProfitPercent}% move (+${(state.takeProfitPercent * (state.marketType === 'FUTURES' ? state.leverage : 1)).toFixed(1)}% ROI)`}
               </div>
             </div>
             <div>
-              <div className="text-xs text-slate-500">4-Tier Progressive Profit Lock</div>
+              <div className="text-xs text-slate-500 dark:text-slate-400">4-Tier Progressive Profit Lock</div>
               <div
                 className={`mt-1 text-sm font-semibold font-mono tabular-nums ${
-                  profitLock && profitLock.tier >= 1 ? 'text-emerald-700' : 'text-slate-900'
+                  profitLock && profitLock.tier >= 1 ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-900 dark:text-slate-100'
                 }`}
               >
                 {!state.trailingStopEnabled || !profitLock
@@ -1037,7 +1040,7 @@ export function OverviewPanel({
                     ? `Lock ${profitLock.tier}/4 · $${formatPrice(profitLock.lockPrice)}`
                     : `Arms Lock 1/4 @ $${formatPrice(profitLock.nextTierArmPrice)}`}
               </div>
-              <div className="mt-0.5 text-xs text-slate-500 tabular-nums">
+              <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                 {!state.trailingStopEnabled || !profitLock
                   ? 'Enable trailing lock in Settings'
                   : profitLock.tier >= 1
@@ -1050,31 +1053,31 @@ export function OverviewPanel({
               </div>
             </div>
             <div>
-              <div className="text-xs text-slate-500">Last Tick Check</div>
-              <div className="mt-1 text-sm font-medium font-mono tabular-nums text-slate-900">
+              <div className="text-xs text-slate-500 dark:text-slate-400">Last Tick Check</div>
+              <div className="mt-1 text-sm font-medium font-mono tabular-nums text-slate-900 dark:text-slate-100">
                 {formatTime(state.lastStopLossCheckAt)}
               </div>
-              <div className="mt-0.5 text-xs text-slate-500 font-mono tabular-nums">
+              <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
                 {market.streamConnected ? 'Real-time tick stream' : 'Fallback 5s'}
               </div>
             </div>
           </div>
         ) : (
-          <div className="pt-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-sm text-slate-600">
+          <div className="pt-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-sm text-slate-600 dark:text-slate-300">
             <div>
-              <div className="font-medium text-slate-900">
+              <div className="font-medium text-slate-900 dark:text-slate-100">
                 {!state.botRunning
                   ? 'No active open position — press Start to run the autonomous algorithm'
                   : state.cooldownCandlesRemaining > 0
                     ? `Post-loss cooldown (${state.cooldownCandlesRemaining} candles left) — guarding capital`
                     : 'No active open position — waiting for aligned trend & momentum confirmation'}
               </div>
-              <div className="text-xs text-slate-500 mt-1">
+              <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                 Last event: {state.lastSignalSummary || 'None recorded yet'}
                 {state.lastSignalAt ? ` · ${formatTime(state.lastSignalAt)}` : ''}
               </div>
             </div>
-            <div className="text-xs text-slate-500 font-mono shrink-0">
+            <div className="text-xs text-slate-500 dark:text-slate-400 font-mono shrink-0">
               Mode: {environment.executionMode} · Fee {state.feePercentPerSide}%/side
             </div>
           </div>
@@ -1082,13 +1085,13 @@ export function OverviewPanel({
       </div>
 
       {/* Autonomous Multi-Factor Quant Engine Telemetry */}
-      <div className="bg-white border border-slate-200 rounded-xl p-6">
-        <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6">
+        <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
               Autonomous Quant Engine ({state.timeframe} + {indicator?.macroTimeframe || getMacroTfLabel(state.timeframe)} Trend · {state.symbol})
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               Inspects up to 420 historical candles (ADX, Volume, Support/Resistance, EMA20/50/200, {indicator?.macroTimeframe || getMacroTfLabel(state.timeframe)} macro &amp; walk-forward backtest)
             </p>
           </div>
@@ -1100,24 +1103,24 @@ export function OverviewPanel({
         </div>
 
         {!indicator ? (
-          <p className="pt-4 text-xs text-slate-500">Syncing live Binance candles and computing indicators...</p>
+          <p className="pt-4 text-xs text-slate-500 dark:text-slate-400">Syncing live Binance candles and computing indicators...</p>
         ) : indicator.error ? (
-          <div className="pt-4 text-xs text-red-700">
+          <div className="pt-4 text-xs text-red-700 dark:text-red-400">
             Indicator sync issue: {indicator.error}
           </div>
         ) : (
           <div className="pt-5 space-y-5">
             {/* Forming Candle + Autonomous Regime Telemetry */}
-            <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
+            <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 rounded-lg p-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
               <div>
-                <div className="text-xs text-slate-500">Live Forming Candle</div>
+                <div className="text-xs text-slate-500 dark:text-slate-400">Live Forming Candle</div>
                 <div
                   className={`mt-1 text-sm font-semibold ${
                     indicator.formingZone === 'GREEN'
-                      ? 'text-emerald-700'
+                      ? 'text-emerald-700 dark:text-emerald-400'
                       : indicator.formingZone === 'RED'
-                        ? 'text-red-600'
-                        : 'text-slate-700'
+                        ? 'text-red-600 dark:text-red-400'
+                        : 'text-slate-700 dark:text-slate-300'
                   }`}
                 >
                   {indicator.formingZone === 'GREEN'
@@ -1126,10 +1129,10 @@ export function OverviewPanel({
                       ? 'Red (Going Down)'
                       : 'Grey (Undecided)'}
                 </div>
-                <div className="text-xs font-mono tabular-nums text-slate-500">
+                <div className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
                   Close in {formingCountdown}
                   {indicator.liveSignal && (
-                    <span className={indicator.liveSignal === 'BUY' ? ' text-emerald-700 font-semibold' : ' text-red-600 font-semibold'}>
+                    <span className={indicator.liveSignal === 'BUY' ? ' text-emerald-700 dark:text-emerald-400 font-semibold' : ' text-red-600 dark:text-red-400 font-semibold'}>
                       {' '}
                       · Live {indicator.liveSignal} ready
                     </span>
@@ -1137,36 +1140,36 @@ export function OverviewPanel({
                 </div>
               </div>
               <div>
-                <div className="text-xs text-slate-500">Forming Open → Live</div>
-                <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-slate-900">
+                <div className="text-xs text-slate-500 dark:text-slate-400">Forming Open → Live</div>
+                <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
                   ${formatPrice(indicator.formingOpenPrice)} → ${formatPrice(indicator.formingClosePrice)}
                 </div>
                 <div
                   className={`text-xs font-mono tabular-nums ${
-                    formingDelta !== null && formingDelta >= 0 ? 'text-emerald-700' : 'text-red-600'
+                    formingDelta !== null && formingDelta >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'
                   }`}
                 >
                   {formingDelta !== null ? `${formingDelta >= 0 ? '+' : ''}${formingDelta.toFixed(2)}` : '—'}
                 </div>
               </div>
               <div>
-                <div className="text-xs text-slate-500">Macro Trend &amp; Structure</div>
+                <div className="text-xs text-slate-500 dark:text-slate-400">Macro Trend &amp; Structure</div>
                 <div
                   className={`mt-1 text-sm font-semibold ${
                     indicator.macroTrend === 'BULLISH'
-                      ? 'text-emerald-700'
+                      ? 'text-emerald-700 dark:text-emerald-400'
                       : indicator.macroTrend === 'BEARISH'
-                        ? 'text-red-600'
-                        : 'text-slate-600'
+                        ? 'text-red-600 dark:text-red-400'
+                        : 'text-slate-600 dark:text-slate-400'
                   }`}
                 >
                   {indicator.macroTimeframe} {indicator.macroTrend}
                 </div>
-                <div className="text-xs font-mono tabular-nums text-slate-500">
+                <div className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
                   EMA20 ${formatPrice(indicator.emaFast)} · EMA50 ${formatPrice(indicator.emaSlow)}
                 </div>
                 {indicator.vwap !== null && indicator.vwap !== undefined && (
-                  <div className="text-[11px] font-mono tabular-nums text-slate-500">
+                  <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
                     VWAP ${formatPrice(indicator.vwap)} (
                     {(indicator.vwapDistancePct ?? 0) >= 0 ? '+' : ''}
                     {(indicator.vwapDistancePct ?? 0).toFixed(2)}%)
@@ -1174,39 +1177,39 @@ export function OverviewPanel({
                 )}
               </div>
               <div>
-                <div className="text-xs text-slate-500">Volatility &amp; Oscillators</div>
-                <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-slate-900">
+                <div className="text-xs text-slate-500 dark:text-slate-400">Volatility &amp; Oscillators</div>
+                <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
                   ATR {indicator.atrPercent.toFixed(2)}% · RSI {indicator.rsi.toFixed(1)}
                 </div>
-                <div className="text-xs font-mono tabular-nums text-slate-500">
+                <div className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
                   AO {indicator.ao >= 0 ? '+' : ''}
                   {indicator.ao.toFixed(2)} · AC {indicator.ac >= 0 ? '+' : ''}
                   {indicator.ac.toFixed(2)}
                 </div>
               </div>
               <div>
-                <div className="text-xs text-slate-500">ADX, Volume &amp; S/R</div>
-                <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-slate-900">
+                <div className="text-xs text-slate-500 dark:text-slate-400">ADX, Volume &amp; S/R</div>
+                <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
                   ADX {(indicator.adx ?? 0).toFixed(0)} · Vol {(indicator.volumeRatio ?? 1).toFixed(2)}x
                 </div>
-                <div className="text-xs font-mono tabular-nums text-slate-500 truncate">
+                <div className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 truncate">
                   S ${formatPrice(indicator.supportLevel)} · R ${formatPrice(indicator.resistanceLevel)}
                 </div>
               </div>
               <div>
-                <div className="text-xs text-slate-500">Setup Score &amp; Old-Candle Edge</div>
+                <div className="text-xs text-slate-500 dark:text-slate-400">Setup Score &amp; Old-Candle Edge</div>
                 <div
                   className={`mt-1 text-sm font-semibold font-mono tabular-nums ${
                     (indicator.signalScore ?? 0) >= 68
-                      ? 'text-emerald-700'
+                      ? 'text-emerald-700 dark:text-emerald-400'
                       : (indicator.signalScore ?? 0) >= 50
-                        ? 'text-slate-900'
-                        : 'text-slate-500'
+                        ? 'text-slate-900 dark:text-slate-100'
+                        : 'text-slate-500 dark:text-slate-400'
                   }`}
                 >
                   Score {indicator.signalScore ?? 0} / 100
                 </div>
-                <div className="text-xs font-mono tabular-nums text-slate-500">
+                <div className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
                   {indicator.historicalStats && indicator.historicalStats.trades > 0
                     ? `Hist ${indicator.historicalStats.winRate}% (${indicator.historicalStats.wins}/${indicator.historicalStats.trades}, ${indicator.historicalStats.netPnlPct >= 0 ? '+' : ''}${indicator.historicalStats.netPnlPct}%)`
                     : `Scanned ${indicator.historicalStats?.candlesAnalyzed ?? 0} candles`}
@@ -1215,34 +1218,34 @@ export function OverviewPanel({
             </div>
 
             {(indicator.externalSignals || indicator.tradingView) && (
-              <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
+              <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 rounded-lg p-4 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
                 {indicator.tradingView && (
                   <div>
-                    <div className="text-xs text-slate-500">TradingView Signal (Free)</div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400">TradingView Signal (Free)</div>
                     <div
                       className={`mt-1 text-sm font-semibold font-mono tabular-nums ${
                         indicator.tradingView.rating5m === 'STRONG_BUY' || indicator.tradingView.rating5m === 'BUY'
-                          ? 'text-emerald-700'
+                          ? 'text-emerald-700 dark:text-emerald-400'
                           : indicator.tradingView.rating5m === 'STRONG_SELL' || indicator.tradingView.rating5m === 'SELL'
-                            ? 'text-red-600'
-                            : 'text-slate-700'
+                            ? 'text-red-600 dark:text-red-400'
+                            : 'text-slate-700 dark:text-slate-300'
                       }`}
                     >
                       {indicator.tradingView.rating5m.replace('_', ' ')} ({indicator.tradingView.score5m >= 0 ? '+' : ''}
                       {indicator.tradingView.score5m.toFixed(2)})
                     </div>
-                    <div className="text-xs font-mono text-slate-500">
+                    <div className="text-xs font-mono text-slate-500 dark:text-slate-400">
                       15m {indicator.tradingView.rating15m.replace('_', ' ')} · 1h {indicator.tradingView.rating1h.replace('_', ' ')}
                     </div>
                     {(indicator.tradingView.rating5m === 'BUY' || indicator.tradingView.rating5m === 'STRONG_BUY') &&
                       indicator.formingZone === 'RED' && (
-                        <div className="text-[11px] text-amber-700 mt-0.5">
+                        <div className="text-[11px] text-amber-700 dark:text-amber-400 mt-0.5">
                           Live candle RED — new buy blocked
                         </div>
                       )}
                     {(indicator.tradingView.rating5m === 'SELL' || indicator.tradingView.rating5m === 'STRONG_SELL') &&
                       indicator.formingZone === 'GREEN' && (
-                        <div className="text-[11px] text-amber-700 mt-0.5">
+                        <div className="text-[11px] text-amber-700 dark:text-amber-400 mt-0.5">
                           Live candle GREEN — new sell blocked
                         </div>
                       )}
@@ -1251,20 +1254,20 @@ export function OverviewPanel({
                 {indicator.externalSignals && (
                   <>
                     <div>
-                      <div className="text-xs text-slate-500">External Flow Consensus</div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">External Flow Consensus</div>
                       <div
                         className={`mt-1 text-sm font-semibold font-mono tabular-nums ${
                           indicator.externalSignals.bias === 'BULLISH'
-                            ? 'text-emerald-700'
+                            ? 'text-emerald-700 dark:text-emerald-400'
                             : indicator.externalSignals.bias === 'BEARISH'
-                              ? 'text-red-600'
-                              : 'text-slate-700'
+                              ? 'text-red-600 dark:text-red-400'
+                              : 'text-slate-700 dark:text-slate-300'
                         }`}
                       >
                         {indicator.externalSignals.bias} ({indicator.externalSignals.consensusScore >= 0 ? '+' : ''}
                         {indicator.externalSignals.consensusScore})
                       </div>
-                      <div className="text-xs text-slate-500 font-mono tabular-nums">
+                      <div className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
                         {indicator.externalSignals.openInterestChangePct !== null &&
                         indicator.externalSignals.openInterestChangePct !== undefined
                           ? `OI ${indicator.externalSignals.openInterestChangePct >= 0 ? '+' : ''}${indicator.externalSignals.openInterestChangePct.toFixed(2)}% (${indicator.externalSignals.openInterestTrend || 'FLAT'})`
@@ -1272,40 +1275,40 @@ export function OverviewPanel({
                       </div>
                     </div>
                     <div>
-                      <div className="text-xs text-slate-500">Top Traders (Smart Money)</div>
-                      <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-slate-900">
+                      <div className="text-xs text-slate-500 dark:text-slate-400">Top Traders (Smart Money)</div>
+                      <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
                         {indicator.externalSignals.topTraderLongPct}% L / {indicator.externalSignals.topTraderShortPct}% S
                       </div>
-                      <div className="text-xs font-mono tabular-nums text-slate-500">
+                      <div className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
                         Long/Short Ratio {indicator.externalSignals.topTraderRatio.toFixed(2)}x
                       </div>
                     </div>
                     <div>
-                      <div className="text-xs text-slate-500">5m Taker Buy/Sell &amp; Funding</div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">5m Taker Buy/Sell &amp; Funding</div>
                       <div
                         className={`mt-1 text-sm font-semibold font-mono tabular-nums ${
                           indicator.externalSignals.takerBuySellRatio >= 1.07
-                            ? 'text-emerald-700'
+                            ? 'text-emerald-700 dark:text-emerald-400'
                             : indicator.externalSignals.takerBuySellRatio <= 0.93
-                              ? 'text-red-600'
-                              : 'text-slate-900'
+                              ? 'text-red-600 dark:text-red-400'
+                              : 'text-slate-900 dark:text-slate-100'
                         }`}
                       >
                         Taker {indicator.externalSignals.takerBuySellRatio.toFixed(2)}x
                       </div>
-                      <div className="text-xs font-mono tabular-nums text-slate-500">
+                      <div className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
                         Funding {indicator.externalSignals.fundingRatePct >= 0 ? '+' : ''}
                         {indicator.externalSignals.fundingRatePct.toFixed(4)}%
                       </div>
                     </div>
                     <div>
-                      <div className="text-xs text-slate-500">Market Fear &amp; Greed Index</div>
-                      <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-slate-900">
+                      <div className="text-xs text-slate-500 dark:text-slate-400">Market Fear &amp; Greed Index</div>
+                      <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
                         {indicator.externalSignals.fearGreedValue !== null
                           ? `${indicator.externalSignals.fearGreedValue} / 100`
                           : 'Unavailable'}
                       </div>
-                      <div className="text-xs text-slate-500">
+                      <div className="text-xs text-slate-500 dark:text-slate-400">
                         {indicator.externalSignals.fearGreedLabel || 'Alternative.me live feed'}
                       </div>
                     </div>
@@ -1320,20 +1323,21 @@ export function OverviewPanel({
               candles={indicator.chartCandles ?? []}
               state={state}
               livePrice={market.livePrice}
+              theme={theme}
             />
           </div>
         )}
       </div>
 
       {/* Live News, Binance Announcements & Macro Event Radar */}
-      <div className="bg-white border border-slate-200 rounded-xl p-6">
-        <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6">
+        <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
           <div>
-            <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
-              <Newspaper className="w-4 h-4 text-slate-700" />
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+              <Newspaper className="w-4 h-4 text-slate-700 dark:text-slate-300" />
               Live News, Binance Announcements &amp; Macro Event Radar
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               Guards pre-news fake stop-hunt wicks (12m prior) and catches verified 1m volume + Taker breakouts ({state.newsEventTradingEnabled !== false ? 'Enabled' : 'Disabled'})
             </p>
           </div>
@@ -1341,10 +1345,10 @@ export function OverviewPanel({
             <span
               className={`px-2.5 py-1 rounded-md border font-semibold ${
                 news?.windowMode === 'PRE_EVENT_GUARD'
-                  ? 'bg-amber-50 text-amber-800 border-amber-300'
+                  ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-800'
                   : news?.windowMode === 'POST_EVENT_BREAKOUT'
-                    ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
-                    : 'bg-slate-50 text-slate-700 border-slate-200'
+                    ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800'
+                    : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
               }`}
             >
               {news?.windowMode === 'PRE_EVENT_GUARD'
@@ -1356,10 +1360,10 @@ export function OverviewPanel({
             <span
               className={`px-2.5 py-1 rounded-md border font-semibold ${
                 news?.overallBias === 'BULLISH'
-                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
                   : news?.overallBias === 'BEARISH'
-                    ? 'bg-red-50 text-red-700 border-red-200'
-                    : 'bg-slate-50 text-slate-600 border-slate-200'
+                    ? 'bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300 border-red-200 dark:border-red-900'
+                    : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
               }`}
             >
               BIAS: {news?.overallBias || 'NEUTRAL'}
@@ -1369,26 +1373,26 @@ export function OverviewPanel({
 
         <div className="pt-4 space-y-4">
           {news?.lastSpike && (
-            <div className="bg-slate-50 border border-slate-200 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2 text-xs">
                 <Zap
                   className={`w-4 h-4 shrink-0 ${
                     news.lastSpike.signal === 'BUY'
-                      ? 'text-emerald-700'
+                      ? 'text-emerald-700 dark:text-emerald-400'
                       : news.lastSpike.signal === 'SELL'
-                        ? 'text-red-600'
-                        : 'text-slate-500'
+                        ? 'text-red-600 dark:text-red-400'
+                        : 'text-slate-500 dark:text-slate-400'
                   }`}
                 />
-                <span className="font-semibold text-slate-900 font-mono">{news.lastSpike.symbol} 1m Radar:</span>
-                <span className="text-slate-700 font-mono">{news.lastSpike.note}</span>
+                <span className="font-semibold text-slate-900 dark:text-slate-100 font-mono">{news.lastSpike.symbol} 1m Radar:</span>
+                <span className="text-slate-700 dark:text-slate-300 font-mono">{news.lastSpike.note}</span>
               </div>
               {news.lastSpike.signal && (
                 <span
                   className={`text-xs font-mono font-semibold px-2 py-0.5 rounded border ${
                     news.lastSpike.signal === 'BUY'
-                      ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
-                      : 'bg-red-50 text-red-700 border-red-300'
+                      ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800'
+                      : 'bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300 border-red-300 dark:border-red-900'
                   }`}
                 >
                   {news.lastSpike.signal} · Score {news.lastSpike.score}/100
@@ -1399,22 +1403,22 @@ export function OverviewPanel({
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {/* USD Macro Economic Events */}
-            <div className="border border-slate-200 rounded-lg overflow-hidden">
-              <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
-                  <Calendar className="w-3.5 h-3.5 text-slate-600" />
+            <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+              <div className="px-4 py-2.5 bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                  <Calendar className="w-3.5 h-3.5 text-slate-600 dark:text-slate-400" />
                   USD Macro Economic Events (CPI / FOMC / NFP)
                 </span>
-                <span className="text-[11px] font-mono text-slate-500">
+                <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
                   {news?.economicEvents?.length ?? 0} tracked
                 </span>
               </div>
               {!news ? (
-                <div className="p-4 text-xs text-slate-500">Loading economic calendar...</div>
+                <div className="p-4 text-xs text-slate-500 dark:text-slate-400">Loading economic calendar...</div>
               ) : news.economicEvents.length === 0 ? (
-                <div className="p-4 text-xs text-slate-500">No High/Medium USD events in the next 36 hours.</div>
+                <div className="p-4 text-xs text-slate-500 dark:text-slate-400">No High/Medium USD events in the next 36 hours.</div>
               ) : (
-                <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto">
+                <div className="divide-y divide-slate-100 dark:divide-slate-800/80 max-h-64 overflow-y-auto">
                   {news.economicEvents.map((ev, idx) => (
                     <div key={`${ev.title}-${idx}`} className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs">
                       <div className="min-w-0">
@@ -1422,16 +1426,16 @@ export function OverviewPanel({
                           <span
                             className={`text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded ${
                               ev.impact === 'High'
-                                ? 'bg-red-50 text-red-700 border border-red-200'
-                                : 'bg-amber-50 text-amber-700 border border-amber-200'
+                                ? 'bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900'
+                                : 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
                             }`}
                           >
                             {ev.impact.toUpperCase()}
                           </span>
-                          <span className="font-medium text-slate-900 truncate">{ev.title}</span>
+                          <span className="font-medium text-slate-900 dark:text-slate-100 truncate">{ev.title}</span>
                         </div>
                         {(ev.forecast || ev.previous) && (
-                          <div className="text-[11px] font-mono text-slate-500 mt-0.5">
+                          <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5">
                             {ev.forecast ? `Forecast ${ev.forecast}` : ''}
                             {ev.forecast && ev.previous ? ' · ' : ''}
                             {ev.previous ? `Prev ${ev.previous}` : ''}
@@ -1439,8 +1443,8 @@ export function OverviewPanel({
                         )}
                       </div>
                       <div className="text-right font-mono tabular-nums shrink-0">
-                        <div className="text-slate-800 font-medium">{formatRelativeTime(ev.dateIso, nowMs)}</div>
-                        <div className="text-[10px] text-slate-400">{formatTime(ev.dateIso)}</div>
+                        <div className="text-slate-800 dark:text-slate-200 font-medium">{formatRelativeTime(ev.dateIso, nowMs)}</div>
+                        <div className="text-[10px] text-slate-400 dark:text-slate-500">{formatTime(ev.dateIso)}</div>
                       </div>
                     </div>
                   ))}
@@ -1449,52 +1453,52 @@ export function OverviewPanel({
             </div>
 
             {/* Binance Announcements & Live Crypto Headlines */}
-            <div className="border border-slate-200 rounded-lg overflow-hidden">
-              <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
-                  <Newspaper className="w-3.5 h-3.5 text-slate-600" />
+            <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+              <div className="px-4 py-2.5 bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                  <Newspaper className="w-3.5 h-3.5 text-slate-600 dark:text-slate-400" />
                   Binance Listings/Delistings &amp; Crypto Headlines
                 </span>
-                <span className="text-[11px] font-mono text-slate-500">
+                <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
                   {news?.headlines?.length ?? 0} live
                 </span>
               </div>
               {!news ? (
-                <div className="p-4 text-xs text-slate-500">Fetching Binance announcements &amp; RSS feeds...</div>
+                <div className="p-4 text-xs text-slate-500 dark:text-slate-400">Fetching Binance announcements &amp; RSS feeds...</div>
               ) : news.headlines.length === 0 ? (
-                <div className="p-4 text-xs text-slate-500">No headlines available right now.</div>
+                <div className="p-4 text-xs text-slate-500 dark:text-slate-400">No headlines available right now.</div>
               ) : (
-                <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto">
+                <div className="divide-y divide-slate-100 dark:divide-slate-800/80 max-h-64 overflow-y-auto">
                   {news.headlines.map((item) => (
-                    <div key={item.id} className="px-4 py-2.5 text-xs hover:bg-slate-50">
+                    <div key={item.id} className="px-4 py-2.5 text-xs hover:bg-slate-50 dark:hover:bg-slate-800/50">
                       <div className="flex items-start justify-between gap-2">
                         {item.url ? (
                           <a
                             href={item.url}
                             target="_blank"
                             rel="noreferrer"
-                            className="font-medium text-slate-900 hover:text-emerald-700 inline-flex items-start gap-1 leading-snug"
+                            className="font-medium text-slate-900 dark:text-slate-100 hover:text-emerald-700 dark:hover:text-emerald-400 inline-flex items-start gap-1 leading-snug"
                           >
                             <span>{item.title}</span>
-                            <ExternalLink className="w-3 h-3 shrink-0 mt-0.5 text-slate-400" />
+                            <ExternalLink className="w-3 h-3 shrink-0 mt-0.5 text-slate-400 dark:text-slate-500" />
                           </a>
                         ) : (
-                          <span className="font-medium text-slate-900 leading-snug">{item.title}</span>
+                          <span className="font-medium text-slate-900 dark:text-slate-100 leading-snug">{item.title}</span>
                         )}
                         <span
                           className={`text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded shrink-0 ${
                             item.sentiment === 'BULLISH'
-                              ? 'bg-emerald-50 text-emerald-700'
+                              ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
                               : item.sentiment === 'BEARISH'
-                                ? 'bg-red-50 text-red-700'
-                                : 'bg-slate-100 text-slate-600'
+                                ? 'bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-300'
+                                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
                           }`}
                         >
                           {item.sentiment}
                         </span>
                       </div>
-                      <div className="flex flex-wrap items-center gap-2 mt-1 text-[11px] font-mono text-slate-500">
-                        <span className="font-semibold text-slate-700">{item.source}</span>
+                      <div className="flex flex-wrap items-center gap-2 mt-1 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                        <span className="font-semibold text-slate-700 dark:text-slate-300">{item.source}</span>
                         <span>·</span>
                         <span>{item.coins.join(', ')}</span>
                         <span>·</span>
@@ -1510,16 +1514,16 @@ export function OverviewPanel({
       </div>
 
       {/* Trade History Table */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">Closed Trade Ledger</h2>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Closed Trade Ledger</h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               Completed round-trip executions with fill pricing, side, and exit trigger
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
               {(['ALL', 'SIGNAL', 'PARTIAL_TP', 'TAKE_PROFIT', 'TRAILING_STOP', 'STOP_LOSS', 'MANUAL'] as const).map((tab) => (
                 <button
                   key={tab}
@@ -1527,8 +1531,8 @@ export function OverviewPanel({
                   onClick={() => setReasonFilter(tab)}
                   className={`px-3 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                     reasonFilter === tab
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
                   {tab === 'ALL'
@@ -1567,7 +1571,7 @@ export function OverviewPanel({
                     type="button"
                     disabled={actionLoading}
                     onClick={() => setConfirmClearHistory(false)}
-                    className="px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                    className="px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                   >
                     Cancel
                   </button>
@@ -1578,7 +1582,7 @@ export function OverviewPanel({
                   disabled={actionLoading}
                   onClick={() => setConfirmClearHistory(true)}
                   title="Clear closed trade history and reset cumulative ledger PnL counters"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 disabled:opacity-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/50 hover:bg-red-100 dark:hover:bg-red-900/60 border border-red-200 dark:border-red-900 disabled:opacity-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   Reset History
@@ -1590,8 +1594,8 @@ export function OverviewPanel({
 
         {filteredTrades.length === 0 ? (
           <div className="px-6 py-12 text-center">
-            <div className="text-sm font-medium text-slate-900">No closed trades recorded yet</div>
-            <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
+            <div className="text-sm font-medium text-slate-900 dark:text-slate-100">No closed trades recorded yet</div>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-md mx-auto">
               Press Start above and the autonomous algorithm will open and lock profits only when trend, volatility, and momentum align.
             </p>
           </div>
@@ -1599,7 +1603,7 @@ export function OverviewPanel({
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+                <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/70 text-xs font-medium text-slate-500 dark:text-slate-400">
                   <th className="py-2.5 px-4">Closed</th>
                   <th className="py-2.5 px-4">Symbol</th>
                   <th className="py-2.5 px-4">Side</th>
@@ -1611,16 +1615,16 @@ export function OverviewPanel({
                   <th className="py-2.5 px-4 text-right">Net PnL (USDT)</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-200 text-xs">
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
                 {filteredTrades.map((trade) => (
-                  <tr key={trade.id} className="hover:bg-slate-50 h-10">
-                    <td className="px-4 font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                  <tr key={trade.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 h-10">
+                    <td className="px-4 font-mono tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
                       {formatTime(trade.closedAt)}
                     </td>
-                    <td className="px-4 font-mono font-medium text-slate-900">{trade.symbol}</td>
+                    <td className="px-4 font-mono font-medium text-slate-900 dark:text-slate-100">{trade.symbol}</td>
                     <td
                       className={`px-4 font-mono font-semibold ${
-                        (trade.positionSide || 'LONG') === 'LONG' ? 'text-emerald-700' : 'text-red-600'
+                        (trade.positionSide || 'LONG') === 'LONG' ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'
                       }`}
                     >
                       {trade.positionSide || 'LONG'}
@@ -1629,14 +1633,14 @@ export function OverviewPanel({
                       <span
                         className={`font-medium ${
                           trade.exitReason === 'STOP_LOSS'
-                            ? 'text-red-700'
+                            ? 'text-red-700 dark:text-red-400'
                             : trade.exitReason === 'TAKE_PROFIT' ||
                                 trade.exitReason === 'PARTIAL_TP' ||
                                 trade.exitReason === 'TRAILING_STOP'
-                              ? 'text-emerald-700'
+                              ? 'text-emerald-700 dark:text-emerald-400'
                               : trade.exitReason === 'MANUAL'
-                                ? 'text-amber-700'
-                                : 'text-slate-700'
+                                ? 'text-amber-700 dark:text-amber-400'
+                                : 'text-slate-700 dark:text-slate-300'
                         }`}
                       >
                         {trade.exitReason === 'STOP_LOSS'
@@ -1652,19 +1656,19 @@ export function OverviewPanel({
                                   : 'Auto / Signal'}
                       </span>
                     </td>
-                    <td className="px-4 font-mono text-slate-500 whitespace-nowrap">
+                    <td className="px-4 font-mono text-slate-500 dark:text-slate-400 whitespace-nowrap">
                       {trade.mode} {trade.marketType || 'SPOT'}
                     </td>
-                    <td className="px-4 text-right font-mono tabular-nums text-slate-700">{trade.qty}</td>
-                    <td className="px-4 text-right font-mono tabular-nums text-slate-700">
+                    <td className="px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">{trade.qty}</td>
+                    <td className="px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
                       ${formatPrice(trade.entryPrice)}
                     </td>
-                    <td className="px-4 text-right font-mono tabular-nums text-slate-700">
+                    <td className="px-4 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
                       ${formatPrice(trade.exitPrice)}
                     </td>
                     <td
                       className={`px-4 text-right font-mono tabular-nums font-medium whitespace-nowrap ${
-                        trade.pnlUsdt >= 0 ? 'text-emerald-700' : 'text-red-600'
+                        trade.pnlUsdt >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'
                       }`}
                     >
                       <div>
@@ -1673,7 +1677,7 @@ export function OverviewPanel({
                         {trade.pnlPercent.toFixed(2)}%)
                       </div>
                       {trade.feeUsdt !== undefined && trade.feeUsdt > 0 && (
-                        <div className="text-[10px] text-slate-400">Fee ${trade.feeUsdt.toFixed(3)}</div>
+                        <div className="text-[10px] text-slate-400 dark:text-slate-500">Fee ${trade.feeUsdt.toFixed(3)}</div>
                       )}
                     </td>
                   </tr>
@@ -1685,39 +1689,39 @@ export function OverviewPanel({
       </div>
 
       {/* Server Execution Log Stream */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">Recent Bot Events</h2>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">Recent Bot Events</h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               Live server event buffer (autonomous filters, order fills, profit locks)
             </p>
           </div>
-          <span className="text-xs font-mono text-slate-500 tabular-nums whitespace-nowrap">{logs.length} entries</span>
+          <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">{logs.length} entries</span>
         </div>
-        <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 font-mono text-xs">
+        <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/80 font-mono text-xs">
           {logs.map((entry) => (
-            <div key={entry.id} className="px-4 sm:px-6 py-2 flex flex-wrap sm:flex-nowrap items-start gap-2 sm:gap-3 hover:bg-slate-50">
-              <span className="text-slate-400 tabular-nums shrink-0">{formatTime(entry.timestamp)}</span>
+            <div key={entry.id} className="px-4 sm:px-6 py-2 flex flex-wrap sm:flex-nowrap items-start gap-2 sm:gap-3 hover:bg-slate-50 dark:hover:bg-slate-800/50">
+              <span className="text-slate-400 dark:text-slate-500 tabular-nums shrink-0">{formatTime(entry.timestamp)}</span>
               <span
                 className={`w-12 shrink-0 font-semibold ${
                   entry.level === 'ERROR'
-                    ? 'text-red-600'
+                    ? 'text-red-600 dark:text-red-400'
                     : entry.level === 'WARN'
-                      ? 'text-amber-600'
-                      : 'text-slate-600'
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : 'text-slate-600 dark:text-slate-400'
                 }`}
               >
                 {entry.level}
               </span>
               <span
                 className={`w-24 shrink-0 ${
-                  entry.category === 'TAKEPROFIT' ? 'text-emerald-700 font-semibold' : 'text-slate-500'
+                  entry.category === 'TAKEPROFIT' ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-slate-500 dark:text-slate-400'
                 }`}
               >
                 {entry.category}
               </span>
-              <span className="text-slate-800 break-words w-full sm:w-auto sm:min-w-0 sm:flex-1">{entry.message}</span>
+              <span className="text-slate-800 dark:text-slate-200 break-words w-full sm:w-auto sm:min-w-0 sm:flex-1">{entry.message}</span>
             </div>
           ))}
         </div>

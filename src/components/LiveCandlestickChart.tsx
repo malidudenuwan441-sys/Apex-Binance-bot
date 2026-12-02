@@ -17,6 +17,7 @@ import {
 } from 'lightweight-charts';
 import { Maximize2 } from 'lucide-react';
 import { computeProfitLock } from '../bot/profitLock.ts';
+import type { ThemeMode } from '../theme';
 import type { BotState, CandleTimeframe, ChartCandle } from '../types';
 
 interface LiveCandlestickChartProps {
@@ -25,6 +26,7 @@ interface LiveCandlestickChartProps {
   candles: ChartCandle[];
   state: BotState;
   livePrice: number | null;
+  theme: ThemeMode;
 }
 
 interface HoveredCandleInfo {
@@ -121,12 +123,38 @@ function findMatchingCandleTime(isoTime: string | null, sortedTimes: number[], t
   return matched;
 }
 
+function getChartPalette(theme: ThemeMode) {
+  if (theme === 'light') {
+    return {
+      background: '#ffffff',
+      textColor: '#475569',
+      gridColor: '#f1f5f9',
+      crosshairColor: '#94a3b8',
+      labelBg: '#0f172a',
+      borderColor: '#e2e8f0',
+      upColor: '#059669',
+      downColor: '#dc2626',
+    };
+  }
+  return {
+    background: '#0b0e14',
+    textColor: '#94a3b8',
+    gridColor: '#161d29',
+    crosshairColor: '#475569',
+    labelBg: '#1e293b',
+    borderColor: '#1e293b',
+    upColor: '#0ecb81',
+    downColor: '#f6465d',
+  };
+}
+
 export function LiveCandlestickChart({
   symbol,
   timeframe,
   candles,
   state,
   livePrice,
+  theme,
 }: LiveCandlestickChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -183,40 +211,41 @@ export function LiveCandlestickChart({
       return;
     }
 
+    const palette = getChartPalette(theme);
     const chart = createChart(container, {
       width: Math.max(300, container.clientWidth),
       height: 360,
       layout: {
-        background: { type: ColorType.Solid, color: '#0b0e14' },
-        textColor: '#94a3b8',
+        background: { type: ColorType.Solid, color: palette.background },
+        textColor: palette.textColor,
         fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
         fontSize: 11,
       },
       grid: {
-        vertLines: { color: '#161d29', style: LineStyle.Solid },
-        horzLines: { color: '#161d29', style: LineStyle.Solid },
+        vertLines: { color: palette.gridColor, style: LineStyle.Solid },
+        horzLines: { color: palette.gridColor, style: LineStyle.Solid },
       },
       crosshair: {
         mode: CrosshairMode.Normal,
         vertLine: {
-          color: '#475569',
+          color: palette.crosshairColor,
           width: 1,
           style: LineStyle.Dashed,
-          labelBackgroundColor: '#1e293b',
+          labelBackgroundColor: palette.labelBg,
         },
         horzLine: {
-          color: '#475569',
+          color: palette.crosshairColor,
           width: 1,
           style: LineStyle.Dashed,
-          labelBackgroundColor: '#1e293b',
+          labelBackgroundColor: palette.labelBg,
         },
       },
       rightPriceScale: {
-        borderColor: '#1e293b',
+        borderColor: palette.borderColor,
         scaleMargins: { top: 0.14, bottom: 0.14 },
       },
       timeScale: {
-        borderColor: '#1e293b',
+        borderColor: palette.borderColor,
         timeVisible: true,
         secondsVisible: false,
         rightOffset: 6,
@@ -236,12 +265,12 @@ export function LiveCandlestickChart({
     });
 
     const candleSeries = chart.addSeries(CandlestickSeries, {
-      upColor: '#0ecb81',
-      downColor: '#f6465d',
-      borderUpColor: '#0ecb81',
-      borderDownColor: '#f6465d',
-      wickUpColor: '#0ecb81',
-      wickDownColor: '#f6465d',
+      upColor: palette.upColor,
+      downColor: palette.downColor,
+      borderUpColor: palette.upColor,
+      borderDownColor: palette.downColor,
+      wickUpColor: palette.upColor,
+      wickDownColor: palette.downColor,
       priceLineVisible: true,
       lastValueVisible: true,
     });
@@ -313,7 +342,52 @@ export function LiveCandlestickChart({
       trailLineRef.current = null;
       hasFittedInitialRef.current = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Update chart colors seamlessly when toggling Light / Dark theme
+  useEffect(() => {
+    const chart = chartRef.current;
+    const candleSeries = candleSeriesRef.current;
+    if (!chart || !candleSeries) {
+      return;
+    }
+    const palette = getChartPalette(theme);
+    chart.applyOptions({
+      layout: {
+        background: { type: ColorType.Solid, color: palette.background },
+        textColor: palette.textColor,
+      },
+      grid: {
+        vertLines: { color: palette.gridColor, style: LineStyle.Solid },
+        horzLines: { color: palette.gridColor, style: LineStyle.Solid },
+      },
+      crosshair: {
+        vertLine: {
+          color: palette.crosshairColor,
+          labelBackgroundColor: palette.labelBg,
+        },
+        horzLine: {
+          color: palette.crosshairColor,
+          labelBackgroundColor: palette.labelBg,
+        },
+      },
+      rightPriceScale: {
+        borderColor: palette.borderColor,
+      },
+      timeScale: {
+        borderColor: palette.borderColor,
+      },
+    });
+    candleSeries.applyOptions({
+      upColor: palette.upColor,
+      downColor: palette.downColor,
+      borderUpColor: palette.upColor,
+      borderDownColor: palette.downColor,
+      wickUpColor: palette.upColor,
+      wickDownColor: palette.downColor,
+    });
+  }, [theme]);
 
   // Push candlestick + EMA data updates in real time (0ms SSE)
   useEffect(() => {
@@ -590,43 +664,43 @@ export function LiveCandlestickChart({
       : null;
 
   return (
-    <div className="rounded-xl overflow-hidden border border-slate-800 bg-[#0b0e14] text-slate-200">
+    <div className="rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0b0e14] text-slate-800 dark:text-slate-200 transition-colors duration-150">
       {/* Chart Top Bar: Pair, OHLC + EMA Telemetry & Fit Control */}
-      <div className="px-4 py-3 border-b border-slate-800/90 flex flex-wrap items-center justify-between gap-3">
+      <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800/90 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-mono tabular-nums">
-          <span className="font-semibold text-white">
+          <span className="font-semibold text-slate-900 dark:text-white">
             {symbol} · {timeframe} · BINANCE
           </span>
           {activeDisplay ? (
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
-              <span className="text-slate-400">
+              <span className="text-slate-500 dark:text-slate-400">
                 {formatCandleClock(activeDisplay.timeSec)}
               </span>
               <span>
-                <span className="text-slate-500">O </span>
-                <span className={isUpCandle ? 'text-[#0ecb81]' : 'text-[#f6465d]'}>
+                <span className="text-slate-400 dark:text-slate-500">O </span>
+                <span className={isUpCandle ? 'text-emerald-600 dark:text-[#0ecb81]' : 'text-red-600 dark:text-[#f6465d]'}>
                   {formatChartPrice(activeDisplay.open)}
                 </span>
               </span>
               <span>
-                <span className="text-slate-500">H </span>
-                <span className={isUpCandle ? 'text-[#0ecb81]' : 'text-[#f6465d]'}>
+                <span className="text-slate-400 dark:text-slate-500">H </span>
+                <span className={isUpCandle ? 'text-emerald-600 dark:text-[#0ecb81]' : 'text-red-600 dark:text-[#f6465d]'}>
                   {formatChartPrice(activeDisplay.high)}
                 </span>
               </span>
               <span>
-                <span className="text-slate-500">L </span>
-                <span className={isUpCandle ? 'text-[#0ecb81]' : 'text-[#f6465d]'}>
+                <span className="text-slate-400 dark:text-slate-500">L </span>
+                <span className={isUpCandle ? 'text-emerald-600 dark:text-[#0ecb81]' : 'text-red-600 dark:text-[#f6465d]'}>
                   {formatChartPrice(activeDisplay.low)}
                 </span>
               </span>
               <span>
-                <span className="text-slate-500">C </span>
-                <span className={isUpCandle ? 'text-[#0ecb81]' : 'text-[#f6465d]'}>
+                <span className="text-slate-400 dark:text-slate-500">C </span>
+                <span className={isUpCandle ? 'text-emerald-600 dark:text-[#0ecb81]' : 'text-red-600 dark:text-[#f6465d]'}>
                   {formatChartPrice(activeDisplay.close)}
                 </span>
                 {candlePct !== null && (
-                  <span className={`ml-1 ${isUpCandle ? 'text-[#0ecb81]' : 'text-[#f6465d]'}`}>
+                  <span className={`ml-1 ${isUpCandle ? 'text-emerald-600 dark:text-[#0ecb81]' : 'text-red-600 dark:text-[#f6465d]'}`}>
                     ({candlePct >= 0 ? '+' : ''}
                     {candlePct.toFixed(2)}%)
                   </span>
@@ -634,26 +708,26 @@ export function LiveCandlestickChart({
               </span>
               {activeDisplay.emaFast !== undefined && (
                 <span>
-                  <span className="text-sky-400">EMA20 </span>
-                  <span className="text-slate-300">{formatChartPrice(activeDisplay.emaFast)}</span>
+                  <span className="text-sky-600 dark:text-sky-400">EMA20 </span>
+                  <span className="text-slate-700 dark:text-slate-300">{formatChartPrice(activeDisplay.emaFast)}</span>
                 </span>
               )}
               {activeDisplay.emaSlow !== undefined && (
                 <span>
-                  <span className="text-amber-400">EMA50 </span>
-                  <span className="text-slate-300">{formatChartPrice(activeDisplay.emaSlow)}</span>
+                  <span className="text-amber-600 dark:text-amber-400">EMA50 </span>
+                  <span className="text-slate-700 dark:text-slate-300">{formatChartPrice(activeDisplay.emaSlow)}</span>
                 </span>
               )}
             </div>
           ) : (
-            <span className="text-[11px] text-slate-400">Loading live Binance candles...</span>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">Loading live Binance candles...</span>
           )}
         </div>
 
         <button
           type="button"
           onClick={() => chartRef.current?.timeScale().fitContent()}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium text-slate-300 bg-slate-800/80 hover:bg-slate-700 border border-slate-700 rounded transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800/80 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 rounded transition-colors cursor-pointer whitespace-nowrap shrink-0"
           title="Fit candles to screen"
         >
           <Maximize2 className="w-3 h-3" />
@@ -665,21 +739,21 @@ export function LiveCandlestickChart({
       <div className="relative w-full">
         <div ref={containerRef} className="w-full h-[360px]" />
         {dedupedCandles.length === 0 && (
-          <div className="absolute inset-0 flex items-center justify-center bg-[#0b0e14]/90 text-xs font-mono text-slate-400">
+          <div className="absolute inset-0 flex items-center justify-center bg-white/90 dark:bg-[#0b0e14]/90 text-xs font-mono text-slate-500 dark:text-slate-400">
             Syncing real-time Binance candlesticks...
           </div>
         )}
       </div>
 
       {/* Subtle Bottom Legend */}
-      <div className="px-4 py-2 border-t border-slate-800/90 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-400">
+      <div className="px-4 py-2 border-t border-slate-200 dark:border-slate-800/90 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-500 dark:text-slate-400">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-          <span className="text-[#0ecb81]">▲ BUY / TP</span>
-          <span className="text-[#f6465d]">▼ SELL / SL</span>
-          <span className="text-sky-400">— ENTRY / EMA20</span>
-          <span className="text-amber-400">— TRAIL / EMA50</span>
+          <span className="text-emerald-600 dark:text-[#0ecb81]">▲ BUY / TP</span>
+          <span className="text-red-600 dark:text-[#f6465d]">▼ SELL / SL</span>
+          <span className="text-sky-600 dark:text-sky-400">— ENTRY / EMA20</span>
+          <span className="text-amber-600 dark:text-amber-400">— TRAIL / EMA50</span>
         </div>
-        <span className="text-slate-500">Scroll or pinch to zoom · Drag to pan</span>
+        <span className="text-slate-400 dark:text-slate-500">Scroll or pinch to zoom · Drag to pan</span>
       </div>
     </div>
   );
