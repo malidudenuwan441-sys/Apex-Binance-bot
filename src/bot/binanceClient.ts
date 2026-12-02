@@ -51,8 +51,10 @@ interface BinanceExchangeInfoFilter {
 export interface BtcCrashGuardStatus {
   crashLongBlocked: boolean;
   surgeShortBlocked: boolean;
+  btcTrend: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
   change1Pct: number;
   change3Pct: number;
+  change6Pct: number;
   btcPrice: number;
   checkedAt: number;
 }
@@ -1073,13 +1075,34 @@ export class BinanceClient {
       if (len >= 4) {
         const latest = klines[len - 1];
         const prev3 = klines[len - 4];
+        const prev6 = klines[Math.max(0, len - 7)];
         const change1Pct = latest.open > 0 ? ((latest.close - latest.open) / latest.open) * 100 : 0;
         const change3Pct = prev3.open > 0 ? ((latest.close - prev3.open) / prev3.open) * 100 : 0;
+        const change6Pct = prev6.open > 0 ? ((latest.close - prev6.open) / prev6.open) * 100 : 0;
+
+        let btcTrend: 'BULLISH' | 'BEARISH' | 'NEUTRAL' = 'NEUTRAL';
+        if (len >= 20) {
+          const closes = klines.map((k) => k.close);
+          const k20 = 2 / 21;
+          let ema20 = closes.slice(0, 20).reduce((a, b) => a + b, 0) / 20;
+          for (let i = 20; i < closes.length; i++) {
+            ema20 = closes[i] * k20 + ema20 * (1 - k20);
+          }
+          const ema50 = closes.reduce((a, b) => a + b, 0) / closes.length;
+          if (latest.close < ema20 && ema20 < ema50 && change6Pct <= -0.22) {
+            btcTrend = 'BEARISH';
+          } else if (latest.close > ema20 && ema20 > ema50 && change6Pct >= 0.22) {
+            btcTrend = 'BULLISH';
+          }
+        }
+
         const status: BtcCrashGuardStatus = {
           crashLongBlocked: change1Pct <= -0.55 || change3Pct <= -0.8,
           surgeShortBlocked: change1Pct >= 0.65 || change3Pct >= 0.9,
+          btcTrend,
           change1Pct: Number(change1Pct.toFixed(2)),
           change3Pct: Number(change3Pct.toFixed(2)),
+          change6Pct: Number(change6Pct.toFixed(2)),
           btcPrice: latest.close,
           checkedAt: Date.now(),
         };
@@ -1092,8 +1115,10 @@ export class BinanceClient {
     return {
       crashLongBlocked: false,
       surgeShortBlocked: false,
+      btcTrend: 'NEUTRAL',
       change1Pct: 0,
       change3Pct: 0,
+      change6Pct: 0,
       btcPrice: 0,
       checkedAt: Date.now(),
     };

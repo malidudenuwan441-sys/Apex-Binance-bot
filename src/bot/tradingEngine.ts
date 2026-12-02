@@ -1125,7 +1125,7 @@ export class TradingEngine extends EventEmitter {
         }
 
         const side: PositionSide = sig === 'BUY' ? 'LONG' : 'SHORT';
-        const guardBlock = await this.checkEntryGuards(side, candidate, `AUTO_ROTATE_${timeframe}`);
+        const guardBlock = await this.checkEntryGuards(side, candidate, `AUTO_ROTATE_${timeframe}`, snap);
         if (guardBlock) {
           return { candidate, snap, sig: null as SignalAction | null, rankScore: -1, opportunityScore };
         }
@@ -1279,6 +1279,29 @@ export class TradingEngine extends EventEmitter {
     return false;
   }
 
+  private computeRecent1hRangePct(snap: IndicatorSnapshot | null | undefined): number {
+    const candles = snap?.chartCandles;
+    if (!candles || candles.length < 4) return 0;
+    const latestBar = candles[candles.length - 1];
+    const cutoffSec = latestBar.time - 3600;
+    let minLow = Number.POSITIVE_INFINITY;
+    let maxHigh = 0;
+    let count = 0;
+    for (let i = candles.length - 1; i >= 0; i--) {
+      const bar = candles[i];
+      if (bar.high > maxHigh) maxHigh = bar.high;
+      if (bar.low < minLow) minLow = bar.low;
+      count++;
+      if (bar.time <= cutoffSec && count >= 4) {
+        break;
+      }
+    }
+    if (!Number.isFinite(minLow) || minLow <= 0 || maxHigh <= minLow) {
+      return 0;
+    }
+    return ((maxHigh - minLow) / minLow) * 100;
+  }
+
   private computeOpportunityScore(snap: IndicatorSnapshot, symbol: string): number {
     const hist = snap.historicalStats;
     const ext = snap.externalSignals;
@@ -1304,6 +1327,8 @@ export class TradingEngine extends EventEmitter {
         move1hPts = Math.min(18, absMove1hPct * 8);
       }
     }
+    const range1hPct = this.computeRecent1hRangePct(snap);
+    const deadRangePenalty = range1hPct > 0 && range1hPct < 0.52 && snap.atrPercent < 0.27 ? -25 : 0;
     const tvAlignPts = tv ? Math.round(Math.abs(tv.score5m) * 14 + Math.abs(tv.score15m) * 8) : 0;
     const extPts = ext ? Math.round(Math.abs(ext.consensusScore) * 0.12) : 0;
     const histPts = hist ? hist.netPnlPct * 12 + (hist.winRate - 50) * 0.35 : 0;
@@ -1324,7 +1349,18 @@ export class TradingEngine extends EventEmitter {
         : 75_000
       : 0;
     const cooldownPenalty = recentClose && Date.now() - recentClose.atMs < cooldownWaitMs ? -12 : 0;
-    return (snap.signalScore ?? 45) + adxPts + volPts + atrPts + move1hPts + tvAlignPts + extPts + histPts + cooldownPenalty;
+    return (
+      (snap.signalScore ?? 45) +
+      adxPts +
+      volPts +
+      atrPts +
+      move1hPts +
+      deadRangePenalty +
+      tvAlignPts +
+      extPts +
+      histPts +
+      cooldownPenalty
+    );
   }
 
   private async tryEventSpikeEntry(timeframe: CandleTimeframe, forceScan = false): Promise<boolean> {
@@ -1405,6 +1441,10 @@ export class TradingEngine extends EventEmitter {
           (hist.winRate < 36 || (hist.winRate <= 42 && hist.netPnlPct <= -1.2))
       );
       if (poorHist || snap.atrPercent < 0.15 || (snap.adx ?? 0) < 18 || (snap.volumeRatio ?? 1) > 3.5) {
+        continue;
+      }
+      const range1hPct = this.computeRecent1hRangePct(snap);
+      if (range1hPct > 0 && range1hPct < 0.52 && (snap.volumeRatio ?? 1) < 1.35 && snap.atrPercent < 0.27) {
         continue;
       }
       const spotRef = snap.formingClosePrice ?? snap.lastClosedPrice;
@@ -1665,7 +1705,8 @@ export class TradingEngine extends EventEmitter {
   private async checkEntryGuards(
     side: PositionSide,
     requestedSymbol: string,
-    sourceLabel: string
+    sourceLabel: string,
+    candidateSnap?: IndicatorSnapshot
   ): Promise<string | null> {
     this.ensureDailyPnlWindow();
     const maxDaily = this.state.maxDailyLossUsdt ?? 3;
@@ -1701,6 +1742,22 @@ export class TradingEngine extends EventEmitter {
       }
     }
 
+    const activeSnap = candidateSnap ?? (this.indicatorSnapshot?.symbol === requestedSymbol ? this.indicatorSnapshot : null);
+    if (activeSnap) {
+      const range1hPct = this.computeRecent1hRangePct(activeSnap);
+      if (range1hPct > 0 && range1hPct < 0.52 && (activeSnap.volumeRatio ?? 1) < 1.35 && activeSnap.atrPercent < 0.27) {
+        return `Dead-Range Guard held ${side} ${requestedSymbol}: 1h range only ${range1hPct.toFixed(2)}% (<0.52%) — awaiting active breakout`;
+      }
+    }
+
+    const highConvictionQuant = Boolean(
+      activeSnap &&
+        (activeSnap.signalScore ?? 0) >= 80 &&
+        (activeSnap.adx ?? 0) >= 22 &&
+        ((side === 'LONG' && activeSnap.macroTrend === 'BULLISH') ||
+          (side === 'SHORT' && activeSnap.macroTrend === 'BEARISH'))
+    );
+
     const spread = await binanceClient.getBookSpread(requestedSymbol, this.state.marketType);
     if (spread && spread.spreadPct > 0.14) {
       return `Spread Guard blocked ${side} ${requestedSymbol}: wide Bid/Ask spread ${spread.spreadPct.toFixed(3)}% (> 0.14%)`;
@@ -1731,16 +1788,21 @@ export class TradingEngine extends EventEmitter {
       if (side === 'SHORT' && btc.surgeShortBlocked) {
         return `BTC Surge Guard blocked SHORT ${requestedSymbol}: BTCUSDT surged +${btc.change1Pct}% (5m) / +${btc.change3Pct}% (15m)`;
       }
+      if (
+        side === 'LONG' &&
+        btc.btcTrend === 'BEARISH' &&
+        !(highConvictionQuant && (activeSnap?.volumeRatio ?? 1) >= 1.6)
+      ) {
+        return `BTC Trend Guard blocked LONG ${requestedSymbol}: BTC 5m/15m bearish drift (${btc.change6Pct}% in 30m)`;
+      }
+      if (
+        side === 'SHORT' &&
+        btc.btcTrend === 'BULLISH' &&
+        !(highConvictionQuant && (activeSnap?.volumeRatio ?? 1) >= 1.6)
+      ) {
+        return `BTC Trend Guard blocked SHORT ${requestedSymbol}: BTC 5m/15m bullish drift (+${btc.change6Pct}% in 30m)`;
+      }
     }
-
-    const activeSnap = this.indicatorSnapshot?.symbol === requestedSymbol ? this.indicatorSnapshot : null;
-    const highConvictionQuant = Boolean(
-      activeSnap &&
-        (activeSnap.signalScore ?? 0) >= 80 &&
-        (activeSnap.adx ?? 0) >= 22 &&
-        ((side === 'LONG' && activeSnap.macroTrend === 'BULLISH') ||
-          (side === 'SHORT' && activeSnap.macroTrend === 'BEARISH'))
-    );
 
     const ext = await binanceClient.getExternalMarketSignals(requestedSymbol).catch(() => null);
     if (ext) {
@@ -1802,7 +1864,8 @@ export class TradingEngine extends EventEmitter {
     nowIso: string
   ): Promise<WebhookResult> {
     const orderSide: SignalAction = side === 'LONG' ? 'BUY' : 'SELL';
-    const guardReason = await this.checkEntryGuards(side, requestedSymbol, sourceLabel);
+    const activeSnap = this.indicatorSnapshot?.symbol === requestedSymbol ? this.indicatorSnapshot : undefined;
+    const guardReason = await this.checkEntryGuards(side, requestedSymbol, sourceLabel, activeSnap);
     if (guardReason) {
       this.state.lastSignalSummary = guardReason;
       saveBotState(this.state);
