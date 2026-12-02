@@ -39,9 +39,9 @@ export function computeProfitLock(input: ProfitLockInput): ProfitLockStatus {
   const atrEst = Math.max(0.18, stopLossPercent / 1.45);
 
   const t1Arm = Math.max(0.45, trailingActivationPercent);
-  const t2Arm = Math.max(t1Arm * 1.45, atrEst * 2.25);
-  const t3Arm = Math.max(t2Arm * 1.35, atrEst * 3.0);
-  const t4Arm = Math.max(t3Arm * 1.30, atrEst * 3.8);
+  const t2Arm = Math.max(t1Arm * 1.40, atrEst * 2.2);
+  const t3Arm = Math.max(t2Arm * 1.35, atrEst * 2.95);
+  const t4Arm = Math.max(t3Arm * 1.30, atrEst * 3.7);
   const thresholds: [number, number, number, number] = [
     Number(t1Arm.toFixed(2)),
     Number(t2Arm.toFixed(2)),
@@ -77,16 +77,16 @@ export function computeProfitLock(input: ProfitLockInput): ProfitLockStatus {
   if (tier >= 1 && entryPrice > 0) {
     let minRetainPct = feeFloorPct;
     if (tier === 1) {
-      callbackPct = Math.max(0.28, trailingCallbackPercent);
-      minRetainPct = Math.max(feeFloorPct, peakGainPct * 0.55);
+      callbackPct = Math.max(0.22, trailingCallbackPercent * 0.88);
+      minRetainPct = Math.max(feeFloorPct, peakGainPct * 0.64);
     } else if (tier === 2) {
-      callbackPct = Math.max(0.18, trailingCallbackPercent * 0.80);
-      minRetainPct = Math.max(feeFloorPct + 0.22, peakGainPct * 0.62);
+      callbackPct = Math.max(0.16, trailingCallbackPercent * 0.75);
+      minRetainPct = Math.max(feeFloorPct + 0.20, peakGainPct * 0.68);
     } else if (tier === 3) {
-      callbackPct = Math.max(0.14, trailingCallbackPercent * 0.55);
-      minRetainPct = Math.max(feeFloorPct + 0.45, peakGainPct * 0.76);
+      callbackPct = Math.max(0.12, trailingCallbackPercent * 0.50);
+      minRetainPct = Math.max(feeFloorPct + 0.42, peakGainPct * 0.78);
     } else {
-      callbackPct = Math.max(0.10, trailingCallbackPercent * 0.35);
+      callbackPct = Math.max(0.09, trailingCallbackPercent * 0.35);
       minRetainPct = Math.max(feeFloorPct + 0.65, peakGainPct * 0.86);
     }
 

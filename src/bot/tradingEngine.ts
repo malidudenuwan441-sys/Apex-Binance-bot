@@ -408,8 +408,9 @@ export class TradingEngine extends EventEmitter {
     const hist = snapshot.historicalStats;
     const poorHistoricalEdge = Boolean(
       hist &&
-        hist.trades >= 6 &&
-        (hist.winRate < 36 || (hist.winRate <= 42 && hist.netPnlPct <= -1.2))
+        ((hist.trades >= 6 &&
+          (hist.winRate < 36 || (hist.winRate <= 42 && hist.netPnlPct <= -1.2))) ||
+          (hist.trades >= 3 && hist.winRate === 0 && hist.netPnlPct <= -1.0))
     );
     if (poorHistoricalEdge) {
       return;
@@ -1437,8 +1438,10 @@ export class TradingEngine extends EventEmitter {
       const hist = snap.historicalStats;
       const poorHist = Boolean(
         hist &&
-          hist.trades >= 6 &&
-          (hist.winRate < 36 || (hist.winRate <= 42 && hist.netPnlPct <= -1.2))
+          ((hist.trades >= 6 &&
+            hist.netPnlPct <= -0.5 &&
+            (hist.winRate < 36 || (hist.winRate <= 42 && hist.netPnlPct <= -1.2))) ||
+            (hist.trades >= 3 && hist.winRate === 0 && hist.netPnlPct <= -1.0))
       );
       if (poorHist || snap.atrPercent < 0.15 || (snap.adx ?? 0) < 18 || (snap.volumeRatio ?? 1) > 3.5) {
         continue;
@@ -1462,6 +1465,7 @@ export class TradingEngine extends EventEmitter {
       }
       const minRoomPct = Math.max(0.28, snap.atrPercent * 0.65);
       if (side === 'LONG') {
+        if (!isCatalyst && snap.rsi >= 67) continue;
         if (snap.macroTrend === 'BEARISH') continue;
         if (!isCatalyst && (snap.macroTrend !== 'BULLISH' || snap.regime !== 'TRENDING_UP')) continue;
         if (!(spotRef > snap.emaFast && snap.emaFast >= snap.emaSlow)) continue;
@@ -1473,6 +1477,7 @@ export class TradingEngine extends EventEmitter {
             : 99;
         if (roomUp < minRoomPct) continue;
       } else {
+        if (!isCatalyst && snap.rsi <= 33) continue;
         if (snap.macroTrend === 'BULLISH') continue;
         if (!isCatalyst && (snap.macroTrend !== 'BEARISH' || snap.regime !== 'TRENDING_DOWN')) continue;
         if (!(spotRef < snap.emaFast && snap.emaFast <= snap.emaSlow)) continue;
@@ -2035,15 +2040,16 @@ export class TradingEngine extends EventEmitter {
             ? ((this.state.entryPrice - prevPeakPrice) / this.state.entryPrice) * 100
             : ((prevPeakPrice - this.state.entryPrice) / this.state.entryPrice) * 100
           : 0;
-      const softShieldArmed = !this.state.partialTpTaken && peakGainBefore >= 0.45;
-      const effectiveStopLossPct = softShieldArmed
-        ? Math.min(this.state.stopLossPercent, 0.25)
-        : this.state.stopLossPercent;
+      const breakevenShieldArmed = !this.state.partialTpTaken && peakGainBefore >= 0.45;
+      const effectiveStopLossPct = breakevenShieldArmed ? -0.02 : this.state.stopLossPercent;
 
-      const stopTriggerPrice =
-        side === 'SHORT'
-          ? this.state.entryPrice * (1 + effectiveStopLossPct / 100)
-          : this.state.entryPrice * (1 - effectiveStopLossPct / 100);
+      const stopTriggerPrice = breakevenShieldArmed
+        ? side === 'SHORT'
+          ? this.state.entryPrice * (1 - 0.02 / 100)
+          : this.state.entryPrice * (1 + 0.02 / 100)
+        : side === 'SHORT'
+          ? this.state.entryPrice * (1 + this.state.stopLossPercent / 100)
+          : this.state.entryPrice * (1 - this.state.stopLossPercent / 100);
 
       const slTriggered =
         !this.state.partialTpTaken &&
@@ -2051,7 +2057,7 @@ export class TradingEngine extends EventEmitter {
       if (slTriggered) {
         botLogger.warn(
           'STOPLOSS',
-          `${softShieldArmed ? 'Soft-Shield ' : ''}Stop-Loss triggered for ${side} ${this.state.symbol}! Live=${livePrice.toFixed(4)} crossed Trigger=${stopTriggerPrice.toFixed(4)} (-${effectiveStopLossPct}%)`
+          `${breakevenShieldArmed ? 'Breakeven-Shield ' : ''}Stop-Loss triggered for ${side} ${this.state.symbol}! Live=${livePrice.toFixed(4)} crossed Trigger=${stopTriggerPrice.toFixed(4)} (${breakevenShieldArmed ? '+0.02% BE' : `-${effectiveStopLossPct}%`})`
         );
         await this.closeActivePosition('STOP_LOSS');
         this.emitChange();

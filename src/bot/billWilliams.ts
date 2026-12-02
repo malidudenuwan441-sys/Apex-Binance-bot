@@ -417,7 +417,7 @@ function buildAutoRisk(atrPercent: number, roundTripFeePct: number): AutoRiskPro
     partialTakeProfitPercent: 0,
     takeProfitPercent: Number(clamp(atrPercent * 3.9, 1.35, 4.5).toFixed(2)),
     trailingActivationPercent: Number(
-      clamp(Math.max(atrPercent * 1.85, roundTripFeePct * 4.5), 0.45, 1.10).toFixed(2)
+      clamp(Math.max(atrPercent * 1.65, roundTripFeePct * 4.2), 0.45, 0.95).toFixed(2)
     ),
     trailingCallbackPercent: Number(clamp(atrPercent * 0.75, 0.28, 0.55).toFixed(2)),
   };
@@ -669,56 +669,55 @@ function evaluateCandleEntryAt(params: {
 
   const isFastStructureTf = timeframe === '1m' || timeframe === '3m' || timeframe === '5m';
 
-  // Path 2: High-Volume EMA9 + EMA20 Momentum Flip (macro-aligned fresh cross)
-  if (
-    notBlowOffVol &&
-    Number.isFinite(emaQuick) &&
-    Number.isFinite(emaQuickPrev) &&
-    Number.isFinite(emaFast) &&
-    lastCandle.close > emaQuick &&
-    prevCandle.close <= emaQuickPrev &&
-    lastCandle.close > emaFast &&
-    aboveEma200 &&
-    cleanBullCandle &&
-    bar.zone === 'GREEN' &&
-    rsi >= 42 &&
-    rsi <= Math.min(trendRsiCeil, 64) &&
-    macroTrend === 'BULLISH' &&
-    volumeRatio >= 1.0 &&
-    adx.adx >= 18
-  ) {
-    if (!hasLongRoom) {
-      blockReason = `Blocked Momentum Flip BUY near resistance ($${resistance?.toFixed(2)})`;
-    } else {
-      rawSignal = 'BUY';
-      setupLabel = 'Momentum Flip LONG';
+  let recentBlowOffBull = false;
+  let recentBlowOffBear = false;
+  let recentBlowOffTopSpike = false;
+  for (let j = Math.max(1, index - 4); j < index; j++) {
+    const b = candles[j];
+    const vr = computeVolumeRatioAt(candles, j);
+    const bMovePct = b.open > 0 ? (Math.abs(b.close - b.open) / b.open) * 100 : 0;
+    if (vr >= 3.5 && bMovePct >= atrPercent * 1.6) {
+      if (b.close > b.open) recentBlowOffBull = true;
+      else if (b.close < b.open) recentBlowOffBear = true;
     }
-  } else if (
-    notBlowOffVol &&
-    Number.isFinite(emaQuick) &&
-    Number.isFinite(emaQuickPrev) &&
-    Number.isFinite(emaFast) &&
-    lastCandle.close < emaQuick &&
-    prevCandle.close >= emaQuickPrev &&
-    lastCandle.close < emaFast &&
-    belowEma200 &&
-    cleanBearCandle &&
-    bar.zone === 'RED' &&
-    rsi >= Math.max(trendRsiFloor, 32) &&
-    rsi <= 58 &&
-    macroTrend === 'BEARISH' &&
-    volumeRatio >= 1.0 &&
-    adx.adx >= 18
+    if (j >= index - 3) {
+      const bRange = Math.max(0, b.high - b.low);
+      const bUpperWick = b.high - Math.max(b.open, b.close);
+      if (
+        vr >= 4.0 &&
+        bRange > 0 &&
+        bUpperWick / bRange >= 0.28 &&
+        lastCandle.close < b.close &&
+        lastCandle.high < b.high
+      ) {
+        recentBlowOffTopSpike = true;
+      }
+    }
+  }
+
+  // Post-Pump Blow-Off Top Reversal SHORT: catches parabolic exhaustion drops within candles 2-3
+  const twoConsecutiveLowerReds =
+    lastCandle.close < lastCandle.open &&
+    prevCandle.close < prevCandle.open &&
+    lastCandle.close < prevCandle.close;
+
+  if (
+    recentBlowOffTopSpike &&
+    twoConsecutiveLowerReds &&
+    !recentBlowOffBear &&
+    rsi >= 55 &&
+    volumeRatio >= 1.0
   ) {
     if (!hasShortRoom) {
-      blockReason = `Blocked Momentum Flip SELL near support ($${support?.toFixed(2)})`;
+      blockReason = `Blocked Blow-Off Reversal SELL near support ($${support?.toFixed(2)})`;
     } else {
       rawSignal = 'SELL';
-      setupLabel = 'Momentum Flip SHORT';
+      setupLabel = 'Blow-Off Top Reversal SHORT';
     }
   }
   // Path 4: Historical Support / Resistance Snap-Back Reversal (Mean Reversion / V-Bounce)
   else if (
+    !recentBlowOffBull &&
     (distPct < -atrPercent * 1.15 || prevDistPct < -atrPercent * 1.15) &&
     cleanBullCandle &&
     bar.zone !== 'RED' &&
@@ -734,6 +733,7 @@ function evaluateCandleEntryAt(params: {
     }
   } else if (
     notBlowOffVol &&
+    !recentBlowOffBear &&
     (distPct > atrPercent * 1.15 || prevDistPct > atrPercent * 1.15) &&
     cleanBearCandle &&
     bodyRatio >= 0.5 &&
@@ -749,9 +749,10 @@ function evaluateCandleEntryAt(params: {
       setupLabel = 'Resistance Snap-Back SHORT';
     }
   }
-  // Path 7: EMA20 Structure Reclaim / Breakdown (strict macro + EMA50/200 + zone alignment on <= 5m)
+  // Path 7: EMA20 Structure Reclaim LONG (strict macro + EMA50/200 + zone alignment on <= 5m)
   else if (
     notBlowOffVol &&
+    !recentBlowOffBull &&
     Number.isFinite(emaQuick) &&
     Number.isFinite(emaFast) &&
     Number.isFinite(emaFastPrev) &&
@@ -775,31 +776,6 @@ function evaluateCandleEntryAt(params: {
       rawSignal = 'BUY';
       setupLabel = 'EMA20 Structure Reclaim LONG';
     }
-  } else if (
-    notBlowOffVol &&
-    Number.isFinite(emaQuick) &&
-    Number.isFinite(emaFast) &&
-    Number.isFinite(emaFastPrev) &&
-    lastCandle.close < emaFast &&
-    prevCandle.close >= emaFastPrev &&
-    lastCandle.close < emaQuick &&
-    (!isFastStructureTf || ((!Number.isFinite(emaSlow) || lastCandle.close < emaSlow) && belowEma200)) &&
-    cleanBearCandle &&
-    (isFastStructureTf ? bar.zone === 'RED' : bar.zone !== 'GREEN') &&
-    (isFastStructureTf ? macroTrend === 'BEARISH' : macroTrend !== 'BULLISH' || bar.zone === 'RED') &&
-    adx.adx >= 18 &&
-    diBearSlope &&
-    volumeRatio >= 1.15 &&
-    rsi >= 35 &&
-    rsi <= 56 &&
-    distPct > -atrPercent * 1.5
-  ) {
-    if (!hasShortRoom) {
-      blockReason = `Blocked Structure Breakdown SELL near support ($${support?.toFixed(2)})`;
-    } else {
-      rawSignal = 'SELL';
-      setupLabel = 'EMA20 Structure Breakdown SHORT';
-    }
   }
 
   // Trend Continuation Setups (<= 5m): EMA9 Trend Pullback Bounce & EMA9 Engulfing Reclaim
@@ -822,6 +798,7 @@ function evaluateCandleEntryAt(params: {
   if (!rawSignal && isFastContinuationTf) {
     if (
       notBlowOffVol &&
+      !recentBlowOffBull &&
       macroTrend === 'BULLISH' &&
       Number.isFinite(emaQuick) &&
       Number.isFinite(emaFast) &&
@@ -850,6 +827,7 @@ function evaluateCandleEntryAt(params: {
       }
     } else if (
       notBlowOffVol &&
+      !recentBlowOffBear &&
       macroTrend === 'BEARISH' &&
       Number.isFinite(emaQuick) &&
       Number.isFinite(emaFast) &&
@@ -878,6 +856,7 @@ function evaluateCandleEntryAt(params: {
       }
     } else if (
       notBlowOffVol &&
+      !recentBlowOffBull &&
       macroTrend === 'BULLISH' &&
       Number.isFinite(emaQuick) &&
       Number.isFinite(emaFast) &&
@@ -901,31 +880,6 @@ function evaluateCandleEntryAt(params: {
         rawSignal = 'BUY';
         setupLabel = 'EMA9 Engulfing Reclaim LONG';
       }
-    } else if (
-      notBlowOffVol &&
-      macroTrend === 'BEARISH' &&
-      Number.isFinite(emaQuick) &&
-      Number.isFinite(emaFast) &&
-      prevCandle.close > prevCandle.open &&
-      lastCandle.close < lastCandle.open &&
-      lastCandle.close <= prevCandle.open * 1.0002 &&
-      lastCandle.close < emaQuick &&
-      lastCandle.close < emaFast &&
-      Math.abs(distPct) < atrPercent * 1.35 &&
-      bodyRatio >= 0.45 &&
-      bar.zone !== 'GREEN' &&
-      adx.adx >= 18 &&
-      adx.diMinus >= adx.diPlus * 0.95 &&
-      volumeRatio >= 0.95 &&
-      rsi >= bearTrendRsiMin &&
-      rsi <= 58
-    ) {
-      if (!hasShortRoom) {
-        blockReason = `Blocked EMA9 Engulfing SELL near support ($${support?.toFixed(2)})`;
-      } else {
-        rawSignal = 'SELL';
-        setupLabel = 'EMA9 Engulfing Breakdown SHORT';
-      }
     }
   }
 
@@ -935,6 +889,7 @@ function evaluateCandleEntryAt(params: {
     const bearZoneOk = bar.zone === 'RED' || (bar.zone !== 'GREEN' && adx.adx >= 22 && bodyRatio >= 0.55);
     if (
       notBlowOffVol &&
+      !recentBlowOffBull &&
       macroTrend === 'BULLISH' &&
       Number.isFinite(emaQuick) &&
       Number.isFinite(emaFast) &&
@@ -961,6 +916,7 @@ function evaluateCandleEntryAt(params: {
       }
     } else if (
       notBlowOffVol &&
+      !recentBlowOffBear &&
       macroTrend === 'BEARISH' &&
       Number.isFinite(emaQuick) &&
       Number.isFinite(emaFast) &&
@@ -992,7 +948,8 @@ function evaluateCandleEntryAt(params: {
     Number.isFinite(emaSlow) && emaSlow > 0 ? Math.abs((lastCandle.close - emaSlow) / emaSlow) * 100 : 0;
   const isStructureReclaim = Boolean(setupLabel && setupLabel.startsWith('EMA20 Structure'));
   const isSnapBack = Boolean(setupLabel && setupLabel.includes('Snap-Back'));
-  if (rawSignal && !isStructureReclaim && distSlowPct > Math.max(0.7, atrPercent * 2.8)) {
+  const isBlowOffReversal = setupLabel === 'Blow-Off Top Reversal SHORT';
+  if (rawSignal && !isStructureReclaim && !isBlowOffReversal && distSlowPct > Math.max(0.7, atrPercent * 2.8)) {
     return {
       signal: null,
       score: 0,
@@ -1002,7 +959,7 @@ function evaluateCandleEntryAt(params: {
   }
 
   // Intraday VWAP Alignment Guard: avoid trend LONG below VWAP ceiling or trend SHORT above VWAP floor
-  if (rawSignal && !isSnapBack && Number.isFinite(vwap) && vwap > 0) {
+  if (rawSignal && !isSnapBack && !isBlowOffReversal && Number.isFinite(vwap) && vwap > 0) {
     if (rawSignal === 'BUY' && lastCandle.close < vwap * 0.9988) {
       return {
         signal: null,
@@ -1044,7 +1001,7 @@ function evaluateCandleEntryAt(params: {
     return { signal: null, score: baseScore, setupLabel: null, blockReason };
   }
 
-  const score = scoreSetup({
+  const baseScore = scoreSetup({
     direction: rawSignal,
     macroTrend,
     emaQuick,
@@ -1061,8 +1018,10 @@ function evaluateCandleEntryAt(params: {
     strongBody: bodyRatio >= 0.45,
     hasClearRoom: rawSignal === 'BUY' ? hasLongRoom : hasShortRoom,
   });
+  const score = isBlowOffReversal ? Math.max(baseScore, 80) : baseScore;
 
-  const effectiveMinScore = !isFastStructureTf && isStructureReclaim ? Math.min(minScore, 54) : minScore;
+  const effectiveMinScore =
+    isBlowOffReversal || (!isFastStructureTf && isStructureReclaim) ? Math.min(minScore, 54) : minScore;
   if (score < effectiveMinScore) {
     return {
       signal: null,
@@ -1196,14 +1155,14 @@ function runHistoricalBacktest(params: {
             ? ((entryPrice - prevPeak) / entryPrice) * 100
             : ((prevPeak - entryPrice) / entryPrice) * 100
           : 0;
-      const effectiveStopPct =
-        !partialTaken && prevPeakGainPct >= 0.45
-          ? Math.min(risk.stopLossPercent, 0.25)
-          : risk.stopLossPercent;
-      const slPrice =
-        side === 'SHORT'
-          ? entryPrice * (1 + effectiveStopPct / 100)
-          : entryPrice * (1 - effectiveStopPct / 100);
+      const breakevenShieldArmed = !partialTaken && prevPeakGainPct >= 0.45;
+      const slPrice = breakevenShieldArmed
+        ? side === 'SHORT'
+          ? entryPrice * (1 - 0.02 / 100)
+          : entryPrice * (1 + 0.02 / 100)
+        : side === 'SHORT'
+          ? entryPrice * (1 + risk.stopLossPercent / 100)
+          : entryPrice * (1 - risk.stopLossPercent / 100);
       const tp1Price =
         side === 'SHORT'
           ? entryPrice * (1 - risk.partialTakeProfitPercent / 100)
@@ -1514,8 +1473,10 @@ export function evaluateBillWilliamsSignals(
   });
 
   const poorHistoricalEdge =
-    historicalStats.trades >= 6 &&
-    (historicalStats.winRate < 36 || (historicalStats.winRate <= 42 && historicalStats.netPnlPct <= -1.2));
+    (historicalStats.trades >= 6 &&
+      historicalStats.netPnlPct <= -0.5 &&
+      (historicalStats.winRate < 36 || (historicalStats.winRate <= 42 && historicalStats.netPnlPct <= -1.2))) ||
+    (historicalStats.trades >= 3 && historicalStats.winRate === 0 && historicalStats.netPnlPct <= -1.0);
 
   let pendingSignal: SignalAction | null = candidate.signal;
   let signalScore = candidate.score;
@@ -1551,7 +1512,7 @@ export function evaluateBillWilliamsSignals(
 
   if (staleReversalReason) {
     decisionNote = `${staleReversalReason} (ADX ${adxPoint.adx.toFixed(0)} · Vol ${volumeRatio.toFixed(2)}x).`;
-  } else if (pendingSignal && poorHistoricalEdge && signalScore < 85) {
+  } else if (pendingSignal && poorHistoricalEdge && signalScore < 90) {
     pendingSignal = null;
     decisionNote = `Historical Guard blocked ${candidate.setupLabel}: ${symbol} old candles show ${historicalStats.winRate}% win rate (${historicalStats.netPnlPct}% net across ${historicalStats.trades} setups).`;
   } else if (pendingSignal) {

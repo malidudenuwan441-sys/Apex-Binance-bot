@@ -407,6 +407,8 @@ class NewsEventService {
     const avg2mVolRatio = Number(((volRatio + prevVolRatio) / 2).toFixed(2));
     const movePct = lastClosed.open > 0 ? ((lastClosed.close - lastClosed.open) / lastClosed.open) * 100 : 0;
     const move2mPct = prevClosed.open > 0 ? ((lastClosed.close - prevClosed.open) / prevClosed.open) * 100 : 0;
+    const bar4Ago = closed[Math.max(0, closed.length - 4)];
+    const move4mPct = bar4Ago.open > 0 ? ((lastClosed.close - bar4Ago.open) / bar4Ago.open) * 100 : 0;
     const range = Math.max(1e-9, lastClosed.high - lastClosed.low);
     const body = Math.abs(lastClosed.close - lastClosed.open);
     const bodyRatio = body / range;
@@ -441,8 +443,9 @@ class NewsEventService {
       const bullTakerOk = taker >= 1.12 || (breakingNewsBias?.sentiment === 'BULLISH' && taker >= 1.03);
       const bearTakerOk = taker <= 0.88 || (breakingNewsBias?.sentiment === 'BEARISH' && taker <= 0.97);
 
-      // Avoid entering right into an extreme spike (> 1.8% in 1 minute usually snaps back)
-      if (Math.abs(movePct) <= 1.8) {
+      // Avoid entering right into an extreme spike (> 1.8% in 1m or already > 1.1% cumulative 4m parabolic extension)
+      const notParabolicExhausted = Math.abs(movePct) <= 1.8 && Math.abs(move4mPct) <= 1.10;
+      if (notParabolicExhausted) {
         if ((volRatio >= minVolSpike && cleanBullBody && bullTakerOk) || heavyBullSweep) {
           signal = 'BUY';
           triggerType = isPostEventWindow ? 'POST_EVENT_BREAKOUT' : breakingNewsBias ? 'BREAKING_NEWS' : 'VOLUME_SURGE';
