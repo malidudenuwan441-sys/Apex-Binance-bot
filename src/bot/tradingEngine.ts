@@ -395,21 +395,21 @@ export class TradingEngine extends EventEmitter {
       snapshot.formingCloseTime !== null
         ? candleDurationMs - Math.max(0, snapshot.formingCloseTime - Date.now())
         : 0;
-    if (elapsedMs < Math.max(40_000, Math.round(candleDurationMs * 0.8))) {
+    if (elapsedMs < Math.max(30_000, Math.round(candleDurationMs * 0.55))) {
       return;
     }
 
     const volRatio = snapshot.volumeRatio ?? 1;
     const adxVal = snapshot.adx ?? 0;
-    if (snapshot.atrPercent < 0.15 || volRatio < 0.95 || volRatio > 3.0 || adxVal < 18) {
+    if (snapshot.atrPercent < 0.15 || snapshot.atrPercent > 0.72 || volRatio < 0.92 || volRatio > 3.5 || adxVal < 18) {
       return;
     }
 
     const hist = snapshot.historicalStats;
     const poorHistoricalEdge = Boolean(
       hist &&
-        hist.trades >= 4 &&
-        (hist.winRate < 42 || (hist.winRate <= 48 && hist.netPnlPct <= -0.5))
+        hist.trades >= 6 &&
+        (hist.winRate < 36 || (hist.winRate <= 42 && hist.netPnlPct <= -1.2))
     );
     if (poorHistoricalEdge) {
       return;
@@ -434,12 +434,12 @@ export class TradingEngine extends EventEmitter {
       snapshot.formingOpenPrice && snapshot.formingClosePrice && snapshot.formingOpenPrice > 0
         ? (Math.abs(snapshot.formingClosePrice - snapshot.formingOpenPrice) / snapshot.formingOpenPrice) * 100
         : 0;
-    const maxSingleCandleMovePct = Math.max(0.55, snapshot.atrPercent * 1.6);
+    const maxSingleCandleMovePct = Math.max(0.75, snapshot.atrPercent * 2.1);
 
     const livePriceRef = snapshot.formingClosePrice ?? snapshot.lastClosedPrice;
     const distFromEmaFastPct =
       snapshot.emaFast > 0 ? Math.abs((livePriceRef - snapshot.emaFast) / snapshot.emaFast) * 100 : 0;
-    const maxChasingDistPct = Math.max(0.32, snapshot.atrPercent * 1.15);
+    const maxChasingDistPct = Math.max(0.38, snapshot.atrPercent * 1.35);
     if (distFromEmaFastPct > maxChasingDistPct) {
       return;
     }
@@ -503,7 +503,7 @@ export class TradingEngine extends EventEmitter {
     const trendLongOk =
       isStrongTvBuy &&
       bullFlowConfirmed &&
-      (snapshot.signalScore ?? 0) >= 68 &&
+      (snapshot.signalScore ?? 0) >= 70 &&
       snapshot.macroTrend === 'BULLISH' &&
       snapshot.regime === 'TRENDING_UP' &&
       vwapLongOk &&
@@ -516,7 +516,7 @@ export class TradingEngine extends EventEmitter {
       formingMovePct >= Math.max(0.08, snapshot.atrPercent * 0.35) &&
       formingMovePct < maxSingleCandleMovePct &&
       snapshot.rsi >= 43 &&
-      snapshot.rsi <= 63 &&
+      snapshot.rsi <= 65 &&
       hasLongRoom
     ) {
       snapshot.liveSignal = 'BUY';
@@ -528,7 +528,7 @@ export class TradingEngine extends EventEmitter {
     const trendShortOk =
       isStrongTvSell &&
       bearFlowConfirmed &&
-      (snapshot.signalScore ?? 0) >= 68 &&
+      (snapshot.signalScore ?? 0) >= 70 &&
       snapshot.macroTrend === 'BEARISH' &&
       snapshot.regime === 'TRENDING_DOWN' &&
       vwapShortOk &&
@@ -540,7 +540,7 @@ export class TradingEngine extends EventEmitter {
       formingDown &&
       formingMovePct >= Math.max(0.08, snapshot.atrPercent * 0.35) &&
       formingMovePct < maxSingleCandleMovePct &&
-      snapshot.rsi >= 36 &&
+      snapshot.rsi >= 33 &&
       snapshot.rsi <= 57 &&
       hasShortRoom
     ) {
@@ -986,7 +986,7 @@ export class TradingEngine extends EventEmitter {
           const adverseZone =
             (side === 'LONG' && snapshot.currentZone === 'RED') ||
             (side === 'SHORT' && snapshot.currentZone === 'GREEN');
-          const adverseProfitLock = netPct > 0.25 && adverseZone;
+          const adverseProfitLock = netPct > 0.55 && adverseZone;
 
           const tfMinutes: Record<CandleTimeframe, number> = {
             '1m': 1,
@@ -1002,11 +1002,16 @@ export class TradingEngine extends EventEmitter {
           const candlesHeld = heldMs / candleMs;
 
           const timeDecayExit =
-            candlesHeld >= 20 &&
-            (this.state.profitLockTier ?? 0) === 0 &&
-            !this.state.trailingArmed &&
-            (adverseZone || netPct <= -0.05) &&
-            netPct <= 0.15;
+            (candlesHeld >= 14 &&
+              (this.state.profitLockTier ?? 0) === 0 &&
+              !this.state.trailingArmed &&
+              adverseZone &&
+              netPct <= -0.05) ||
+            (candlesHeld >= 20 &&
+              (this.state.profitLockTier ?? 0) === 0 &&
+              !this.state.trailingArmed &&
+              (adverseZone || netPct <= -0.05) &&
+              netPct <= 0.15);
 
           if (oppositeConfirmed || adverseProfitLock || timeDecayExit) {
             const exitTag = oppositeConfirmed
@@ -1076,16 +1081,24 @@ export class TradingEngine extends EventEmitter {
       return false;
     }
 
-    if (!forceScan && Date.now() - this.lastWatchlistScanAt < 10_000) {
+    if (!forceScan && Date.now() - this.lastWatchlistScanAt < 7_000) {
       return false;
     }
     this.lastWatchlistScanAt = Date.now();
 
     const orderBudget =
       this.state.quoteAmountUsdt * (this.state.marketType === 'FUTURES' ? Math.max(1, this.state.leverage) : 1);
+    const dynamicMovers = await binanceClient.getTopActiveUsdtSymbols(this.state.marketType, 14).catch(() => []);
+    const combinedSymbols = Array.from(
+      new Set([
+        ...(includeCurrent ? [this.state.symbol] : []),
+        ...(this.state.watchlistSymbols || []),
+        ...dynamicMovers,
+      ])
+    ).slice(0, 22);
     const pool = includeCurrent
-      ? Array.from(new Set([this.state.symbol, ...(this.state.watchlistSymbols || [])]))
-      : (this.state.watchlistSymbols || []).filter((s) => s !== this.state.symbol);
+      ? combinedSymbols
+      : combinedSymbols.filter((s) => s !== this.state.symbol);
 
     const evaluated = await Promise.all(
       pool.map(async (candidate) => {
@@ -1094,7 +1107,7 @@ export class TradingEngine extends EventEmitter {
           return null;
         }
         const snap = await this.fetchAndEvaluateSnapshot(candidate, timeframe).catch(() => null);
-        if (!snap) {
+        if (!snap || (snap.atrPercent > 0.72 && (timeframe === '1m' || timeframe === '3m' || timeframe === '5m'))) {
           return null;
         }
 
@@ -1273,6 +1286,24 @@ export class TradingEngine extends EventEmitter {
     const adxPts = Math.min(20, (snap.adx ?? 0) * 0.65);
     const volPts = Math.min(18, (snap.volumeRatio ?? 1) * 6);
     const atrPts = snap.regime === 'LOW_VOLATILITY' ? -40 : Math.min(14, snap.atrPercent * 38);
+    // Reward real 1-hour directional movement so bot naturally hunts active moving coins instead of sleepy ones
+    let move1hPts = 0;
+    const candles = snap.chartCandles;
+    if (candles && candles.length >= 6) {
+      const latestBar = candles[candles.length - 1];
+      const targetTimeSec = latestBar.time - 3600;
+      let refBar = candles[0];
+      for (let i = candles.length - 1; i >= 0; i--) {
+        refBar = candles[i];
+        if (candles[i].time <= targetTimeSec) {
+          break;
+        }
+      }
+      if (refBar && refBar.close > 0) {
+        const absMove1hPct = Math.abs((latestBar.close - refBar.close) / refBar.close) * 100;
+        move1hPts = Math.min(18, absMove1hPct * 8);
+      }
+    }
     const tvAlignPts = tv ? Math.round(Math.abs(tv.score5m) * 14 + Math.abs(tv.score15m) * 8) : 0;
     const extPts = ext ? Math.round(Math.abs(ext.consensusScore) * 0.12) : 0;
     const histPts = hist ? hist.netPnlPct * 12 + (hist.winRate - 50) * 0.35 : 0;
@@ -1293,7 +1324,7 @@ export class TradingEngine extends EventEmitter {
         : 75_000
       : 0;
     const cooldownPenalty = recentClose && Date.now() - recentClose.atMs < cooldownWaitMs ? -12 : 0;
-    return (snap.signalScore ?? 45) + adxPts + volPts + atrPts + tvAlignPts + extPts + histPts + cooldownPenalty;
+    return (snap.signalScore ?? 45) + adxPts + volPts + atrPts + move1hPts + tvAlignPts + extPts + histPts + cooldownPenalty;
   }
 
   private async tryEventSpikeEntry(timeframe: CandleTimeframe, forceScan = false): Promise<boolean> {
@@ -1323,8 +1354,11 @@ export class TradingEngine extends EventEmitter {
 
     const orderBudget =
       this.state.quoteAmountUsdt * (this.state.marketType === 'FUTURES' ? Math.max(1, this.state.leverage) : 1);
+    const dynamicMovers = this.state.autoRotateCoins
+      ? await binanceClient.getTopActiveUsdtSymbols(this.state.marketType, 14).catch(() => [])
+      : [];
     const pool = this.state.autoRotateCoins
-      ? Array.from(new Set([this.state.symbol, ...(this.state.watchlistSymbols || [])]))
+      ? Array.from(new Set([this.state.symbol, ...(this.state.watchlistSymbols || []), ...dynamicMovers])).slice(0, 22)
       : [this.state.symbol];
 
     const spikeResults = await Promise.all(
@@ -1346,7 +1380,7 @@ export class TradingEngine extends EventEmitter {
     }
 
     const candidates = validSpikes
-      .filter((s) => s.signal !== null && s.score >= 80 && !(s.signal === 'SELL' && this.state.marketType === 'SPOT'))
+      .filter((s) => s.signal !== null && s.score >= 76 && !(s.signal === 'SELL' && this.state.marketType === 'SPOT'))
       .sort((a, b) => b.score - a.score);
 
     for (const pick of candidates) {
@@ -1361,21 +1395,31 @@ export class TradingEngine extends EventEmitter {
       if (!snap || snap.error || snap.regime === 'LOW_VOLATILITY') {
         continue;
       }
+      if (snap.atrPercent > 0.72 && (timeframe === '1m' || timeframe === '3m' || timeframe === '5m')) {
+        continue;
+      }
       const hist = snap.historicalStats;
       const poorHist = Boolean(
         hist &&
-          hist.trades >= 4 &&
-          (hist.winRate < 42 || (hist.winRate <= 48 && hist.netPnlPct <= -0.5))
+          hist.trades >= 6 &&
+          (hist.winRate < 36 || (hist.winRate <= 42 && hist.netPnlPct <= -1.2))
       );
-      if (poorHist || snap.atrPercent < 0.15 || (snap.adx ?? 0) < 18 || (snap.volumeRatio ?? 1) > 3.0) {
+      if (poorHist || snap.atrPercent < 0.15 || (snap.adx ?? 0) < 18 || (snap.volumeRatio ?? 1) > 3.5) {
         continue;
       }
       const spotRef = snap.formingClosePrice ?? snap.lastClosedPrice;
       const distFastPct = snap.emaFast > 0 ? Math.abs((spotRef - snap.emaFast) / snap.emaFast) * 100 : 0;
-      if (distFastPct > Math.max(0.4, snap.atrPercent * 1.45)) {
+      if (distFastPct > Math.max(0.45, snap.atrPercent * 1.55)) {
         continue;
       }
+      const distSlowPct = snap.emaSlow > 0 ? Math.abs((spotRef - snap.emaSlow) / snap.emaSlow) * 100 : 0;
       const isCatalyst = pick.triggerType === 'POST_EVENT_BREAKOUT' || pick.triggerType === 'BREAKING_NEWS';
+      if (!isCatalyst && distSlowPct > Math.max(0.75, snap.atrPercent * 2.8)) {
+        continue;
+      }
+      if (!isCatalyst && (snap.signalScore ?? 0) < 70) {
+        continue;
+      }
       const minRoomPct = Math.max(0.28, snap.atrPercent * 0.65);
       if (side === 'LONG') {
         if (snap.macroTrend === 'BEARISH') continue;
@@ -1921,10 +1965,22 @@ export class TradingEngine extends EventEmitter {
       this.state.highestPrice = highestPrice;
       this.state.lowestPrice = lowestPrice;
 
+      const prevPeakPrice = side === 'SHORT' ? prevLowest : prevHighest;
+      const peakGainBefore =
+        this.state.entryPrice > 0
+          ? side === 'SHORT'
+            ? ((this.state.entryPrice - prevPeakPrice) / this.state.entryPrice) * 100
+            : ((prevPeakPrice - this.state.entryPrice) / this.state.entryPrice) * 100
+          : 0;
+      const softShieldArmed = !this.state.partialTpTaken && peakGainBefore >= 0.45;
+      const effectiveStopLossPct = softShieldArmed
+        ? Math.min(this.state.stopLossPercent, 0.25)
+        : this.state.stopLossPercent;
+
       const stopTriggerPrice =
         side === 'SHORT'
-          ? this.state.entryPrice * (1 + this.state.stopLossPercent / 100)
-          : this.state.entryPrice * (1 - this.state.stopLossPercent / 100);
+          ? this.state.entryPrice * (1 + effectiveStopLossPct / 100)
+          : this.state.entryPrice * (1 - effectiveStopLossPct / 100);
 
       const slTriggered =
         !this.state.partialTpTaken &&
@@ -1932,7 +1988,7 @@ export class TradingEngine extends EventEmitter {
       if (slTriggered) {
         botLogger.warn(
           'STOPLOSS',
-          `Stop-Loss triggered for ${side} ${this.state.symbol}! Live=${livePrice.toFixed(4)} crossed Trigger=${stopTriggerPrice.toFixed(4)} (-${this.state.stopLossPercent}%)`
+          `${softShieldArmed ? 'Soft-Shield ' : ''}Stop-Loss triggered for ${side} ${this.state.symbol}! Live=${livePrice.toFixed(4)} crossed Trigger=${stopTriggerPrice.toFixed(4)} (-${effectiveStopLossPct}%)`
         );
         await this.closeActivePosition('STOP_LOSS');
         this.emitChange();

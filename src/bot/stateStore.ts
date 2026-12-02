@@ -15,6 +15,10 @@ export const DEFAULT_WATCHLIST_SYMBOLS = [
   'ETHUSDT',
   'SUIUSDT',
   'LINKUSDT',
+  'AVAXUSDT',
+  'NEARUSDT',
+  '1000PEPEUSDT',
+  'ENAUSDT',
 ];
 
 const STATE_FILE = process.env.STATE_FILE
@@ -42,8 +46,8 @@ export function getDefaultBotState(): BotState {
   const rawTakeProfit = process.env.TAKE_PROFIT_PERCENT !== undefined ? Number(process.env.TAKE_PROFIT_PERCENT) : 1.5;
   const takeProfitPercent = Number.isFinite(rawTakeProfit) && rawTakeProfit >= 0 ? rawTakeProfit : 1.5;
   const trailingStopEnabled = process.env.TRAILING_STOP_ENABLED !== 'false';
-  const trailingActivationPercent = Number(process.env.TRAILING_ACTIVATION_PERCENT) || 0.36;
-  const trailingCallbackPercent = Number(process.env.TRAILING_CALLBACK_PERCENT) || 0.26;
+  const trailingActivationPercent = Number(process.env.TRAILING_ACTIVATION_PERCENT) || 0.45;
+  const trailingCallbackPercent = Number(process.env.TRAILING_CALLBACK_PERCENT) || 0.28;
   const rawFee = process.env.FEE_PERCENT_PER_SIDE !== undefined ? Number(process.env.FEE_PERCENT_PER_SIDE) : 0.05;
   const feePercentPerSide = Number.isFinite(rawFee) && rawFee >= 0 ? rawFee : 0.05;
   const maxConsecutiveLosses = Number(process.env.MAX_CONSECUTIVE_LOSSES) || 3;
@@ -71,7 +75,7 @@ export function getDefaultBotState(): BotState {
     consecutiveLosses: 0,
     maxConsecutiveLosses: Math.max(1, Math.floor(maxConsecutiveLosses)),
     stopLossPercent: Math.max(0.1, stopLossPercent),
-    partialTakeProfitPercent: 0.65,
+    partialTakeProfitPercent: 0,
     takeProfitPercent,
     partialTpTaken: false,
     partialTpRealizedUsdt: 0,

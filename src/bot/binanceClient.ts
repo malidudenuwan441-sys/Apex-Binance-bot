@@ -145,6 +145,7 @@ export class BinanceClient {
   private externalSignalCache = new Map<string, ExternalMarketSignals>();
   private fearGreedCache: { value: number; label: string; fetchedAt: number } | null = null;
   private walletCache = new Map<string, WalletBalanceSnapshot>();
+  private activeSymbolsCache = new Map<string, { symbols: string[]; fetchedAt: number }>();
 
   getBaseUrl(): string {
     const raw = (process.env.BINANCE_BASE_URL || 'https://testnet.binance.vision').trim().replace(/\/+$/, '');
@@ -1354,6 +1355,117 @@ export class BinanceClient {
         fetchedAt: Date.now(),
         error: msg,
       };
+    }
+  }
+
+  async getTopActiveUsdtSymbols(marketType: 'SPOT' | 'FUTURES' = 'FUTURES', limit = 12): Promise<string[]> {
+    const cached = this.activeSymbolsCache.get(marketType);
+    if (cached && Date.now() - cached.fetchedAt < 60_000) {
+      return cached.symbols.slice(0, limit);
+    }
+
+    const liquidCryptoUniverse = new Set([
+      'BTCUSDT',
+      'ETHUSDT',
+      'SOLUSDT',
+      'BNBUSDT',
+      'XRPUSDT',
+      'DOGEUSDT',
+      'ADAUSDT',
+      'SUIUSDT',
+      'LINKUSDT',
+      'AVAXUSDT',
+      'NEARUSDT',
+      '1000PEPEUSDT',
+      'PEPEUSDT',
+      'ENAUSDT',
+      'WIFUSDT',
+      'TAOUSDT',
+      'OPUSDT',
+      'ARBUSDT',
+      'APTUSDT',
+      'ONDOUSDT',
+      'AAVEUSDT',
+      'LTCUSDT',
+      'TONUSDT',
+      'BCHUSDT',
+      'HYPEUSDT',
+      'ZECUSDT',
+      'FILUSDT',
+      'INJUSDT',
+      'SEIUSDT',
+      'TIAUSDT',
+      'RENDERUSDT',
+      'FETUSDT',
+      'UNIUSDT',
+    ]);
+
+    const fallbackMajors = [
+      'BTCUSDT',
+      'ETHUSDT',
+      'SOLUSDT',
+      'BNBUSDT',
+      'XRPUSDT',
+      'DOGEUSDT',
+      'ADAUSDT',
+      'SUIUSDT',
+      'AVAXUSDT',
+      'NEARUSDT',
+      '1000PEPEUSDT',
+      'ENAUSDT',
+      'WIFUSDT',
+      'INJUSDT',
+      'UNIUSDT',
+      'ZECUSDT',
+    ];
+
+    try {
+      const endpoint =
+        marketType === 'FUTURES'
+          ? 'https://fapi.binance.com/fapi/v1/ticker/24hr'
+          : `${PUBLIC_FALLBACK_URL}/api/v3/ticker/24hr`;
+      const res = await fetch(endpoint, { method: 'GET', signal: AbortSignal.timeout(6000) });
+      if (!res.ok) {
+        return cached ? cached.symbols.slice(0, limit) : fallbackMajors.slice(0, limit);
+      }
+
+      const rows = (await res.json()) as Array<{
+        symbol?: string;
+        priceChangePercent?: string;
+        quoteVolume?: string;
+      }>;
+      if (!Array.isArray(rows)) {
+        return cached ? cached.symbols.slice(0, limit) : fallbackMajors.slice(0, limit);
+      }
+
+      const minQuoteVol = marketType === 'FUTURES' ? 40_000_000 : 15_000_000;
+      const scored = rows
+        .map((row) => {
+          const symbol = (row.symbol || '').trim().toUpperCase();
+          const chg = Number(row.priceChangePercent);
+          const qVol = Number(row.quoteVolume);
+          return { symbol, absChg: Math.abs(chg), qVol };
+        })
+        .filter(
+          (item) =>
+            liquidCryptoUniverse.has(item.symbol) &&
+            Number.isFinite(item.absChg) &&
+            Number.isFinite(item.qVol) &&
+            item.qVol >= minQuoteVol
+        )
+        .sort((a, b) => {
+          const scoreA = Math.max(0.5, a.absChg) * Math.log10(Math.max(10, a.qVol));
+          const scoreB = Math.max(0.5, b.absChg) * Math.log10(Math.max(10, b.qVol));
+          return scoreB - scoreA;
+        })
+        .slice(0, Math.max(limit, 18))
+        .map((item) => item.symbol);
+
+      const finalList = scored.length > 0 ? scored : fallbackMajors;
+      this.activeSymbolsCache.set(marketType, { symbols: finalList, fetchedAt: Date.now() });
+      return finalList.slice(0, limit);
+    } catch {
+      return cached ? cached.symbols.slice(0, limit) : fallbackMajors.slice(0, limit);
     }
   }
 }
