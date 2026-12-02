@@ -628,22 +628,25 @@ function evaluateCandleEntryAt(params: {
   const roomToSupPct =
     support !== null && lastCandle.close > 0 ? ((lastCandle.close - support) / lastCandle.close) * 100 : 99;
 
+  const hardMinRoomPct = 0.16;
   const hasLongRoom =
     roomToResPct >= minRoomPct ||
-    volumeRatio >= 1.35 ||
-    (adx.adx >= 25 && volumeRatio >= 1.15) ||
-    (macroTrend === 'BULLISH' &&
-      bodyRatio >= 0.65 &&
-      volumeRatio >= 1.2 &&
-      roomToResPct >= minRoomPct * 0.4);
+    (roomToResPct >= hardMinRoomPct &&
+      (volumeRatio >= 1.35 ||
+        (adx.adx >= 25 && volumeRatio >= 1.15) ||
+        (macroTrend === 'BULLISH' &&
+          bodyRatio >= 0.65 &&
+          volumeRatio >= 1.2 &&
+          roomToResPct >= minRoomPct * 0.4)));
   const hasShortRoom =
     roomToSupPct >= minRoomPct ||
-    volumeRatio >= 1.35 ||
-    (adx.adx >= 25 && volumeRatio >= 1.15) ||
-    (macroTrend === 'BEARISH' &&
-      bodyRatio >= 0.65 &&
-      volumeRatio >= 1.2 &&
-      roomToSupPct >= minRoomPct * 0.4);
+    (roomToSupPct >= hardMinRoomPct &&
+      (volumeRatio >= 1.35 ||
+        (adx.adx >= 25 && volumeRatio >= 1.15) ||
+        (macroTrend === 'BEARISH' &&
+          bodyRatio >= 0.65 &&
+          volumeRatio >= 1.2 &&
+          roomToSupPct >= minRoomPct * 0.4)));
 
   let rawSignal: SignalAction | null = null;
   let setupLabel: string | null = null;
@@ -792,7 +795,7 @@ function evaluateCandleEntryAt(params: {
     prevCandle.close < prevCandle.open ||
     (prev2Candle !== undefined && prev2Candle.close < prev2Candle.open) ||
     (prevIsPauseDoji && adx.adx >= 18 && bar.zone === 'GREEN' && bodyRatio >= 0.6 && volumeRatio >= 1.15);
-  const bullTrendRsiMax = adx.adx >= 20 ? 69 : 65;
+  const bullTrendRsiMax = 62;
   const bearTrendRsiMin = adx.adx >= 20 ? 31 : 35;
 
   if (!rawSignal && isFastContinuationTf) {
@@ -811,7 +814,7 @@ function evaluateCandleEntryAt(params: {
       lastCandle.close > emaFast &&
       cleanBullCandle &&
       bodyRatio >= 0.48 &&
-      bar.zone !== 'RED' &&
+      bar.zone === 'GREEN' &&
       adx.adx >= 18 &&
       adxRising &&
       adx.diPlus > adx.diMinus &&
@@ -867,7 +870,7 @@ function evaluateCandleEntryAt(params: {
       lastCandle.close > emaFast &&
       Math.abs(distPct) < atrPercent * 1.35 &&
       bodyRatio >= 0.45 &&
-      bar.zone !== 'RED' &&
+      bar.zone === 'GREEN' &&
       adx.adx >= 18 &&
       adx.diPlus >= adx.diMinus * 0.95 &&
       volumeRatio >= 0.95 &&
@@ -885,7 +888,7 @@ function evaluateCandleEntryAt(params: {
 
   // Trend Pullback Hi/Lo Breakout (works cleanly on both 5m & 15m strong macro trends)
   if (!rawSignal) {
-    const bullZoneOk = bar.zone === 'GREEN' || (bar.zone !== 'RED' && adx.adx >= 22 && bodyRatio >= 0.55);
+    const bullZoneOk = bar.zone === 'GREEN';
     const bearZoneOk = bar.zone === 'RED' || (bar.zone !== 'GREEN' && adx.adx >= 22 && bodyRatio >= 0.55);
     if (
       notBlowOffVol &&
@@ -1630,13 +1633,13 @@ export function evaluateBillWilliamsSignals(
         (isLivePivotLong || isLiveDipLong) &&
         adxPoint.diPlus > adxPoint.diMinus &&
         lastRaw.close > lastRaw.open &&
-        (isLiveDipLong ? formingZone !== 'RED' : formingZone === 'GREEN') &&
+        formingZone === 'GREEN' &&
         lastRaw.close > emaQuick &&
         lastRaw.close > emaFast &&
         (!Number.isFinite(vwap) || vwap <= 0 || lastRaw.close >= vwap * 0.9988) &&
         liveUpperWick <= liveBodyAbs * 0.42 &&
         rsi >= 44 &&
-        rsi <= 64 &&
+        rsi <= 62 &&
         projectedVolRatio >= (isLiveDipLong ? 0.92 : 1.05) &&
         (resistanceLevel === null ||
           lastRaw.close >= resistanceLevel ||

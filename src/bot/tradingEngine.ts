@@ -512,12 +512,13 @@ export class TradingEngine extends EventEmitter {
 
     if (
       trendLongOk &&
+      snapshot.currentZone !== 'RED' &&
       snapshot.formingZone === 'GREEN' &&
       formingUp &&
       formingMovePct >= Math.max(0.08, snapshot.atrPercent * 0.35) &&
       formingMovePct < maxSingleCandleMovePct &&
       snapshot.rsi >= 43 &&
-      snapshot.rsi <= 65 &&
+      snapshot.rsi <= 62 &&
       hasLongRoom
     ) {
       snapshot.liveSignal = 'BUY';
@@ -537,6 +538,7 @@ export class TradingEngine extends EventEmitter {
 
     if (
       trendShortOk &&
+      snapshot.currentZone !== 'GREEN' &&
       snapshot.formingZone === 'RED' &&
       formingDown &&
       formingMovePct >= Math.max(0.08, snapshot.atrPercent * 0.35) &&
@@ -1465,7 +1467,8 @@ export class TradingEngine extends EventEmitter {
       }
       const minRoomPct = Math.max(0.28, snap.atrPercent * 0.65);
       if (side === 'LONG') {
-        if (!isCatalyst && snap.rsi >= 67) continue;
+        if (!isCatalyst && snap.rsi > 62) continue;
+        if (!isCatalyst && snap.currentZone === 'RED') continue;
         if (snap.macroTrend === 'BEARISH') continue;
         if (!isCatalyst && (snap.macroTrend !== 'BULLISH' || snap.regime !== 'TRENDING_UP')) continue;
         if (!(spotRef > snap.emaFast && snap.emaFast >= snap.emaSlow)) continue;
@@ -1478,6 +1481,7 @@ export class TradingEngine extends EventEmitter {
         if (roomUp < minRoomPct) continue;
       } else {
         if (!isCatalyst && snap.rsi <= 33) continue;
+        if (!isCatalyst && snap.currentZone === 'GREEN') continue;
         if (snap.macroTrend === 'BULLISH') continue;
         if (!isCatalyst && (snap.macroTrend !== 'BEARISH' || snap.regime !== 'TRENDING_DOWN')) continue;
         if (!(spotRef < snap.emaFast && snap.emaFast <= snap.emaSlow)) continue;
@@ -1728,22 +1732,36 @@ export class TradingEngine extends EventEmitter {
     }
 
     const recentClose = this.lastClosedAtBySymbol.get(requestedSymbol);
+    const tfMinutes: Record<CandleTimeframe, number> = {
+      '1m': 1,
+      '3m': 3,
+      '5m': 5,
+      '15m': 15,
+      '30m': 30,
+      '1h': 60,
+      '4h': 240,
+    };
+    const candleMs = (tfMinutes[this.state.timeframe] ?? 5) * 60_000;
     if (recentClose && recentClose.side === side) {
-      const tfMinutes: Record<CandleTimeframe, number> = {
-        '1m': 1,
-        '3m': 3,
-        '5m': 5,
-        '15m': 15,
-        '30m': 30,
-        '1h': 60,
-        '4h': 240,
-      };
-      const candleMs = (tfMinutes[this.state.timeframe] ?? 5) * 60_000;
       const waitMs = recentClose.pnlUsdt < 0 ? Math.max(300_000, candleMs * 4) : 75_000;
       const elapsed = Date.now() - recentClose.atMs;
       if (elapsed < waitMs) {
         const secsLeft = Math.ceil((waitMs - elapsed) / 1000);
         return `Re-entry Guard held ${side} ${requestedSymbol}: cooling ${secsLeft}s after recent exit to prevent chop`;
+      }
+    } else {
+      const persistedLoss = this.state.tradeHistory.find(
+        (t) =>
+          t.symbol === requestedSymbol &&
+          t.positionSide === side &&
+          t.pnlUsdt < 0 &&
+          Date.now() - Date.parse(t.closedAt) < Math.max(600_000, candleMs * 6)
+      );
+      if (persistedLoss) {
+        const secsLeft = Math.ceil(
+          (Math.max(600_000, candleMs * 6) - (Date.now() - Date.parse(persistedLoss.closedAt))) / 1000
+        );
+        return `Re-entry Guard held ${side} ${requestedSymbol}: cooling ${secsLeft}s after recent Stop-Loss`;
       }
     }
 
