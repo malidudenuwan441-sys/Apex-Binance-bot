@@ -708,7 +708,8 @@ function evaluateCandleEntryAt(params: {
     recentBlowOffTopSpike &&
     twoConsecutiveLowerReds &&
     !recentBlowOffBear &&
-    rsi >= 55 &&
+    adx.adx >= 20 &&
+    rsi >= 60 &&
     volumeRatio >= 1.0
   ) {
     if (!hasShortRoom) {
@@ -886,66 +887,6 @@ function evaluateCandleEntryAt(params: {
     }
   }
 
-  // Trend Pullback Hi/Lo Breakout (works cleanly on both 5m & 15m strong macro trends)
-  if (!rawSignal) {
-    const bullZoneOk = bar.zone === 'GREEN';
-    const bearZoneOk = bar.zone === 'RED' || (bar.zone !== 'GREEN' && adx.adx >= 22 && bodyRatio >= 0.55);
-    if (
-      notBlowOffVol &&
-      !recentBlowOffBull &&
-      macroTrend === 'BULLISH' &&
-      Number.isFinite(emaQuick) &&
-      Number.isFinite(emaFast) &&
-      Number.isFinite(emaSlow) &&
-      emaQuick > emaFast &&
-      emaFast >= emaSlow &&
-      hadRecentBullPullback &&
-      lastCandle.close > prevCandle.high &&
-      lastCandle.close > emaQuick &&
-      cleanBullCandle &&
-      bodyRatio >= 0.45 &&
-      bullZoneOk &&
-      adx.adx >= 18 &&
-      adx.diPlus > adx.diMinus &&
-      volumeRatio >= 0.95 &&
-      rsi >= 45 &&
-      rsi <= bullTrendRsiMax
-    ) {
-      if (!hasLongRoom) {
-        blockReason = `Blocked Trend Pullback Breakout BUY near resistance ($${resistance?.toFixed(2)})`;
-      } else {
-        rawSignal = 'BUY';
-        setupLabel = 'Trend Pullback Breakout LONG';
-      }
-    } else if (
-      notBlowOffVol &&
-      !recentBlowOffBear &&
-      macroTrend === 'BEARISH' &&
-      Number.isFinite(emaQuick) &&
-      Number.isFinite(emaFast) &&
-      Number.isFinite(emaSlow) &&
-      emaQuick < emaFast &&
-      emaFast <= emaSlow &&
-      hadRecentBearPullback &&
-      lastCandle.close < prevCandle.low &&
-      lastCandle.close < emaQuick &&
-      cleanBearCandle &&
-      bodyRatio >= 0.45 &&
-      bearZoneOk &&
-      adx.adx >= 18 &&
-      adx.diMinus > adx.diPlus &&
-      volumeRatio >= 0.95 &&
-      rsi >= bearTrendRsiMin &&
-      rsi <= 55
-    ) {
-      if (!hasShortRoom) {
-        blockReason = `Blocked Trend Pullback Breakdown SELL near support ($${support?.toFixed(2)})`;
-      } else {
-        rawSignal = 'SELL';
-        setupLabel = 'Trend Pullback Breakdown SHORT';
-      }
-    }
-  }
 
   const distSlowPct =
     Number.isFinite(emaSlow) && emaSlow > 0 ? Math.abs((lastCandle.close - emaSlow) / emaSlow) * 100 : 0;
@@ -1582,6 +1523,9 @@ export function evaluateBillWilliamsSignals(
       !(projectedVolRatio > 2.4 && liveBodyRatio < 0.45);
     const minLiveRoomPct = Math.max(0.28, atrPercent * 0.65);
 
+    const liveRsiSeries = computeRsiSeries([...closes, lastRaw.close], 14);
+    const liveRsi = liveRsiSeries[liveRsiSeries.length - 1] ?? rsi;
+
     if (
       atrPercent >= minTradableAtr &&
       elapsedMs >= minLiveElapsedMs &&
@@ -1590,7 +1534,7 @@ export function evaluateBillWilliamsSignals(
       liveDistFastPct <= Math.max(0.4, atrPercent * 1.4) &&
       liveDistSlowPct <= Math.max(0.7, atrPercent * 2.8) &&
       liveNotBlowOff &&
-      adxPoint.adx >= 18 &&
+      adxPoint.adx >= 20 &&
       adxNotCollapsing &&
       !poorHistoricalEdge
     ) {
@@ -1638,8 +1582,9 @@ export function evaluateBillWilliamsSignals(
         lastRaw.close > emaFast &&
         (!Number.isFinite(vwap) || vwap <= 0 || lastRaw.close >= vwap * 0.9988) &&
         liveUpperWick <= liveBodyAbs * 0.42 &&
-        rsi >= 44 &&
-        rsi <= 62 &&
+        rsi <= 60 &&
+        liveRsi >= 45 &&
+        liveRsi <= 60 &&
         projectedVolRatio >= (isLiveDipLong ? 0.92 : 1.05) &&
         (resistanceLevel === null ||
           lastRaw.close >= resistanceLevel ||
@@ -1657,7 +1602,7 @@ export function evaluateBillWilliamsSignals(
           adx: adxPoint,
           volumeRatio: projectedVolRatio,
           zone: formingZone ?? 'GREY',
-          rsi,
+          rsi: liveRsi,
           cleanCandle: true,
           strongBody: true,
           hasClearRoom: true,
@@ -1676,8 +1621,9 @@ export function evaluateBillWilliamsSignals(
         lastRaw.close < emaFast &&
         (!Number.isFinite(vwap) || vwap <= 0 || lastRaw.close <= vwap * 1.0012) &&
         liveLowerWick <= liveBodyAbs * 0.42 &&
-        rsi >= 35 &&
-        rsi <= 56 &&
+        rsi >= 43 &&
+        liveRsi >= 38 &&
+        liveRsi <= 56 &&
         projectedVolRatio >= (isLiveDipShort ? 0.92 : 1.05) &&
         (supportLevel === null ||
           lastRaw.close <= supportLevel ||
@@ -1695,7 +1641,7 @@ export function evaluateBillWilliamsSignals(
           adx: adxPoint,
           volumeRatio: projectedVolRatio,
           zone: formingZone ?? 'GREY',
-          rsi,
+          rsi: liveRsi,
           cleanCandle: true,
           strongBody: true,
           hasClearRoom: true,

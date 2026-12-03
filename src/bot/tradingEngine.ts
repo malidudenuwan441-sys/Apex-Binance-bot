@@ -401,7 +401,7 @@ export class TradingEngine extends EventEmitter {
 
     const volRatio = snapshot.volumeRatio ?? 1;
     const adxVal = snapshot.adx ?? 0;
-    if (snapshot.atrPercent < 0.15 || snapshot.atrPercent > 0.72 || volRatio < 0.92 || volRatio > 3.5 || adxVal < 18) {
+    if (snapshot.atrPercent < 0.15 || snapshot.atrPercent > 0.72 || volRatio < 0.92 || volRatio > 3.5 || adxVal < 20) {
       return;
     }
 
@@ -517,8 +517,8 @@ export class TradingEngine extends EventEmitter {
       formingUp &&
       formingMovePct >= Math.max(0.08, snapshot.atrPercent * 0.35) &&
       formingMovePct < maxSingleCandleMovePct &&
-      snapshot.rsi >= 43 &&
-      snapshot.rsi <= 62 &&
+      snapshot.rsi >= 45 &&
+      snapshot.rsi <= 60 &&
       hasLongRoom
     ) {
       snapshot.liveSignal = 'BUY';
@@ -543,8 +543,8 @@ export class TradingEngine extends EventEmitter {
       formingDown &&
       formingMovePct >= Math.max(0.08, snapshot.atrPercent * 0.35) &&
       formingMovePct < maxSingleCandleMovePct &&
-      snapshot.rsi >= 33 &&
-      snapshot.rsi <= 57 &&
+      snapshot.rsi >= 38 &&
+      snapshot.rsi <= 56 &&
       hasShortRoom
     ) {
       snapshot.liveSignal = 'SELL';
@@ -1445,7 +1445,7 @@ export class TradingEngine extends EventEmitter {
             (hist.winRate < 36 || (hist.winRate <= 42 && hist.netPnlPct <= -1.2))) ||
             (hist.trades >= 3 && hist.winRate === 0 && hist.netPnlPct <= -1.0))
       );
-      if (poorHist || snap.atrPercent < 0.15 || (snap.adx ?? 0) < 18 || (snap.volumeRatio ?? 1) > 3.5) {
+      if (poorHist || snap.atrPercent < 0.15 || (snap.adx ?? 0) < 20 || (snap.volumeRatio ?? 1) > 3.5) {
         continue;
       }
       const range1hPct = this.computeRecent1hRangePct(snap);
@@ -1467,7 +1467,7 @@ export class TradingEngine extends EventEmitter {
       }
       const minRoomPct = Math.max(0.28, snap.atrPercent * 0.65);
       if (side === 'LONG') {
-        if (!isCatalyst && snap.rsi > 62) continue;
+        if (!isCatalyst && (snap.rsi < 45 || snap.rsi > 60)) continue;
         if (!isCatalyst && snap.currentZone === 'RED') continue;
         if (snap.macroTrend === 'BEARISH') continue;
         if (!isCatalyst && (snap.macroTrend !== 'BULLISH' || snap.regime !== 'TRENDING_UP')) continue;
@@ -1480,7 +1480,7 @@ export class TradingEngine extends EventEmitter {
             : 99;
         if (roomUp < minRoomPct) continue;
       } else {
-        if (!isCatalyst && snap.rsi <= 33) continue;
+        if (!isCatalyst && (snap.rsi < 38 || snap.rsi > 56)) continue;
         if (!isCatalyst && snap.currentZone === 'GREEN') continue;
         if (snap.macroTrend === 'BULLISH') continue;
         if (!isCatalyst && (snap.macroTrend !== 'BEARISH' || snap.regime !== 'TRENDING_DOWN')) continue;
@@ -2073,6 +2073,20 @@ export class TradingEngine extends EventEmitter {
         !this.state.partialTpTaken &&
         (side === 'SHORT' ? livePrice >= stopTriggerPrice : livePrice <= stopTriggerPrice);
       if (slTriggered) {
+        if (this.state.marketType === 'FUTURES' && !this.state.paperDryRun) {
+          const execPrice = await binanceClient.getFuturesTickerPrice(this.state.symbol).catch(() => livePrice);
+          const confirmedSl = side === 'SHORT' ? execPrice >= stopTriggerPrice : execPrice <= stopTriggerPrice;
+          if (!confirmedSl) {
+            this.livePrice = execPrice;
+            this.state.lastCheckedPrice = execPrice;
+            this.lastRiskEvalPrice = execPrice;
+            botLogger.warn(
+              'STOPLOSS',
+              `Skipped unconfirmed SL on ${this.state.symbol}: WS=${livePrice.toFixed(4)}, FuturesTicker=${execPrice.toFixed(4)} (trigger=${stopTriggerPrice.toFixed(4)})`
+            );
+            return;
+          }
+        }
         botLogger.warn(
           'STOPLOSS',
           `${breakevenShieldArmed ? 'Breakeven-Shield ' : ''}Stop-Loss triggered for ${side} ${this.state.symbol}! Live=${livePrice.toFixed(4)} crossed Trigger=${stopTriggerPrice.toFixed(4)} (${breakevenShieldArmed ? '+0.02% BE' : `-${effectiveStopLossPct}%`})`
