@@ -142,6 +142,8 @@ async function createApp(): Promise<express.Express> {
       botRunning: state.botRunning,
       marketType: state.marketType,
       inPosition: state.inPosition,
+      openCount: state.openPositions?.length ?? (state.inPosition ? 1 : 0),
+      maxOpenPositions: state.maxOpenPositions ?? 3,
       positionSide: state.positionSide,
       paused: state.paused,
       symbol: state.symbol,
@@ -328,6 +330,7 @@ async function createApp(): Promise<express.Express> {
 
       return {
         state,
+        openSummary: engine.getOpenPositionsSummary(),
         indicator: indicator || engine.getIndicatorSnapshot(),
         wallet,
         news,
@@ -356,6 +359,7 @@ async function createApp(): Promise<express.Express> {
 
     return {
       state,
+      openSummary: engine.getOpenPositionsSummary(),
       indicator: engine.getIndicatorSnapshot(),
       wallet: await binanceClient.getWalletBalance(state.marketType, state.paperDryRun).catch(() => null),
       news: engine.getNewsEventSnapshot(),
@@ -418,6 +422,7 @@ async function createApp(): Promise<express.Express> {
 
         const payload = {
           state,
+          openSummary: engine.getOpenPositionsSummary(),
           indicator: snapshot,
           wallet,
           news,
@@ -553,9 +558,11 @@ async function createApp(): Promise<express.Express> {
     }
   });
 
-  app.post('/api/close-position', requireAdminAuth, async (_req: Request, res: Response) => {
+  app.post('/api/close-position', requireAdminAuth, async (req: Request, res: Response) => {
     try {
-      const trade = await engine.manualClosePosition();
+      const symbol = typeof req.body?.symbol === 'string' ? req.body.symbol.trim().toUpperCase() : undefined;
+      const closeAll = req.body?.closeAll === true;
+      const trade = await engine.manualClosePosition(symbol || undefined, closeAll);
       res.json({ ok: true, trade, state: engine.getState() });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to close position';

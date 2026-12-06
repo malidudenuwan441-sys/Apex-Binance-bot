@@ -192,9 +192,54 @@ export interface TradeRecord {
   closedAt: string;
 }
 
+export interface OpenPosition {
+  symbol: string;
+  marketType: MarketType;
+  positionSide: PositionSide;
+  leverage: number;
+  heldQty: number;
+  entryPrice: number;
+  entryQuoteUsdt: number;
+  entryOrderId: string | null;
+  entryTime: string;
+  stopLossPercent: number;
+  partialTakeProfitPercent: number;
+  takeProfitPercent: number;
+  partialTpTaken: boolean;
+  partialTpRealizedUsdt: number;
+  trailingStopEnabled: boolean;
+  trailingActivationPercent: number;
+  trailingCallbackPercent: number;
+  highestPrice: number;
+  lowestPrice: number;
+  trailingArmed: boolean;
+  profitLockTier: ProfitLockTier;
+  exchangeStopOrderId: string | null;
+  exchangeStopPrice: number | null;
+  lastCheckedPrice: number | null;
+  lastStopLossCheckAt: string | null;
+  livePrice?: number | null;
+  unrealizedPnlUsdt?: number | null;
+  unrealizedPnlPct?: number | null;
+  marginUsdt?: number;
+  estFeeUsdt?: number;
+}
+
+export interface OpenPositionsSummary {
+  count: number;
+  maxOpenPositions: number;
+  totalMarginUsdt: number;
+  totalNotionalUsdt: number;
+  totalUnrealizedPnlUsdt: number;
+  totalUnrealizedRoePct: number;
+  totalEstFeesUsdt: number;
+}
+
 export interface BotState {
   botRunning: boolean;
   inPosition: boolean;
+  openPositions?: OpenPosition[];
+  maxOpenPositions?: number;
   marketType: MarketType;
   positionSide: PositionSide | null;
   leverage: number;

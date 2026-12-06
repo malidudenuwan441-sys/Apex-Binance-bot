@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Calendar, ExternalLink, Newspaper, Pause, Play, RefreshCw, RotateCcw, Square, Trash2, XCircle, Zap } from 'lucide-react';
 import { computeProfitLock } from '../bot/profitLock.ts';
 import type { ThemeMode } from '../theme';
-import type { CandleTimeframe, ExitReason, MarketRegime, StatusResponse } from '../types';
+import type { CandleTimeframe, ExitReason, MarketRegime, OpenPosition, StatusResponse } from '../types';
 import { LiveCandlestickChart } from './LiveCandlestickChart';
 
 interface OverviewPanelProps {
@@ -16,7 +16,7 @@ interface OverviewPanelProps {
   onClearHistory: () => Promise<void>;
   onResetRiskGuard: () => Promise<void>;
   onResume: () => Promise<void>;
-  onManualClose: () => Promise<void>;
+  onManualClose: (symbol?: string, closeAll?: boolean) => Promise<void>;
   onUpdateConfig: (patch: {
     symbol?: string;
     timeframe?: CandleTimeframe;
@@ -26,6 +26,7 @@ interface OverviewPanelProps {
     newsEventTradingEnabled?: boolean;
     watchlistSymbols?: string[];
     maxDailyLossUsdt?: number;
+    maxOpenPositions?: number;
   }) => Promise<void>;
   onRefresh: () => Promise<void>;
   actionLoading: boolean;
@@ -135,9 +136,10 @@ export function OverviewPanel({
   onRefresh,
   actionLoading,
 }: OverviewPanelProps) {
-  const { state, indicator, wallet, news, market, environment, logs } = status;
+  const { state, openSummary, indicator, wallet, news, market, environment, logs } = status;
   const [reasonFilter, setReasonFilter] = useState<'ALL' | ExitReason>('ALL');
-  const [confirmClose, setConfirmClose] = useState(false);
+  const [confirmCloseSymbol, setConfirmCloseSymbol] = useState<string | null>(null);
+  const [confirmCloseAll, setConfirmCloseAll] = useState(false);
   const [confirmClearHistory, setConfirmClearHistory] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [draftMargin, setDraftMargin] = useState(String(state.quoteAmountUsdt));
@@ -149,6 +151,9 @@ export function OverviewPanel({
   const [draftMaxDailyLoss, setDraftMaxDailyLoss] = useState(
     String(state.maxDailyLossUsdt ?? 3)
   );
+  const [draftMaxOpenPositions, setDraftMaxOpenPositions] = useState(
+    state.maxOpenPositions ?? 3
+  );
   const [customCoin, setCustomCoin] = useState('');
 
   useEffect(() => {
@@ -157,93 +162,214 @@ export function OverviewPanel({
     setDraftLeverage(state.leverage);
     setDraftOrderUsd(String(Number((state.quoteAmountUsdt * lev).toFixed(2))));
     setDraftMaxDailyLoss(String(state.maxDailyLossUsdt ?? 3));
-  }, [state.symbol, state.marketType, state.quoteAmountUsdt, state.leverage, state.maxDailyLossUsdt]);
+    setDraftMaxOpenPositions(state.maxOpenPositions ?? 3);
+  }, [state.symbol, state.marketType, state.quoteAmountUsdt, state.leverage, state.maxDailyLossUsdt, state.maxOpenPositions]);
+
+  const openPositions: OpenPosition[] = useMemo(() => {
+    if (state.openPositions && state.openPositions.length > 0) {
+      return state.openPositions;
+    }
+    if (state.inPosition && state.entryPrice > 0) {
+      return [
+        {
+          symbol: state.symbol,
+          marketType: state.marketType,
+          positionSide: state.positionSide || 'LONG',
+          leverage: state.leverage,
+          heldQty: state.heldQty,
+          entryPrice: state.entryPrice,
+          entryQuoteUsdt: state.entryQuoteUsdt,
+          entryOrderId: state.entryOrderId,
+          entryTime: state.entryTime || new Date().toISOString(),
+          stopLossPercent: state.stopLossPercent,
+          partialTakeProfitPercent: state.partialTakeProfitPercent ?? 0,
+          takeProfitPercent: state.takeProfitPercent,
+          partialTpTaken: Boolean(state.partialTpTaken),
+          partialTpRealizedUsdt: state.partialTpRealizedUsdt ?? 0,
+          trailingStopEnabled: state.trailingStopEnabled,
+          trailingActivationPercent: state.trailingActivationPercent,
+          trailingCallbackPercent: state.trailingCallbackPercent,
+          highestPrice: state.highestPrice ?? state.entryPrice,
+          lowestPrice: state.lowestPrice ?? state.entryPrice,
+          trailingArmed: state.trailingArmed,
+          profitLockTier: state.profitLockTier ?? (state.trailingArmed ? 1 : 0),
+          exchangeStopOrderId: state.exchangeStopOrderId ?? null,
+          exchangeStopPrice: state.exchangeStopPrice ?? null,
+          lastCheckedPrice: state.lastCheckedPrice ?? null,
+          lastStopLossCheckAt: state.lastStopLossCheckAt ?? null,
+          livePrice: market.livePrice,
+        },
+      ];
+    }
+    return [];
+  }, [
+    state.openPositions,
+    state.inPosition,
+    state.symbol,
+    state.marketType,
+    state.positionSide,
+    state.leverage,
+    state.heldQty,
+    state.entryPrice,
+    state.entryQuoteUsdt,
+    state.entryOrderId,
+    state.entryTime,
+    state.stopLossPercent,
+    state.partialTakeProfitPercent,
+    state.takeProfitPercent,
+    state.partialTpTaken,
+    state.partialTpRealizedUsdt,
+    state.trailingStopEnabled,
+    state.trailingActivationPercent,
+    state.trailingCallbackPercent,
+    state.highestPrice,
+    state.lowestPrice,
+    state.trailingArmed,
+    state.profitLockTier,
+    state.exchangeStopOrderId,
+    state.exchangeStopPrice,
+    state.lastCheckedPrice,
+    state.lastStopLossCheckAt,
+    market.livePrice,
+  ]);
+
+  const maxOpenPositions = state.maxOpenPositions ?? 3;
 
   useEffect(() => {
-    if (!state.inPosition) {
-      setConfirmClose(false);
+    if (openPositions.length === 0) {
+      setConfirmCloseSymbol(null);
+      setConfirmCloseAll(false);
+    } else if (confirmCloseSymbol && !openPositions.some((p) => p.symbol === confirmCloseSymbol)) {
+      setConfirmCloseSymbol(null);
     }
-  }, [state.inPosition]);
+  }, [openPositions, confirmCloseSymbol]);
 
   useEffect(() => {
     const timer = setInterval(() => setNowMs(Date.now()), 250);
     return () => clearInterval(timer);
   }, []);
 
-  const activeSide = state.positionSide || 'LONG';
   const breakevenPct = Math.max(0.14, state.feePercentPerSide * 2 + 0.04);
-  const stopTriggerPrice = state.inPosition
-    ? state.partialTpTaken
-      ? activeSide === 'SHORT'
-        ? state.entryPrice * (1 - breakevenPct / 100)
-        : state.entryPrice * (1 + breakevenPct / 100)
-      : activeSide === 'SHORT'
-        ? state.entryPrice * (1 + state.stopLossPercent / 100)
-        : state.entryPrice * (1 - state.stopLossPercent / 100)
-    : null;
 
-  const partialTpPrice =
-    state.inPosition && (state.partialTakeProfitPercent ?? 0) > 0
-      ? activeSide === 'SHORT'
-        ? state.entryPrice * (1 - (state.partialTakeProfitPercent ?? 0) / 100)
-        : state.entryPrice * (1 + (state.partialTakeProfitPercent ?? 0) / 100)
-      : null;
+  const enrichedPositions = useMemo(() => {
+    return openPositions.map((pos) => {
+      const side = pos.positionSide || 'LONG';
+      const livePx =
+        pos.livePrice ?? (pos.symbol === state.symbol ? market.livePrice : null) ?? pos.lastCheckedPrice ?? null;
+      const stopTriggerPrice = pos.partialTpTaken
+        ? side === 'SHORT'
+          ? pos.entryPrice * (1 - breakevenPct / 100)
+          : pos.entryPrice * (1 + breakevenPct / 100)
+        : side === 'SHORT'
+          ? pos.entryPrice * (1 + pos.stopLossPercent / 100)
+          : pos.entryPrice * (1 - pos.stopLossPercent / 100);
 
-  const takeProfitTargetPrice =
-    state.inPosition && state.takeProfitPercent > 0
-      ? activeSide === 'SHORT'
-        ? state.entryPrice * (1 - state.takeProfitPercent / 100)
-        : state.entryPrice * (1 + state.takeProfitPercent / 100)
-      : null;
+      const partialTpPrice =
+        (pos.partialTakeProfitPercent ?? 0) > 0
+          ? side === 'SHORT'
+            ? pos.entryPrice * (1 - (pos.partialTakeProfitPercent ?? 0) / 100)
+            : pos.entryPrice * (1 + (pos.partialTakeProfitPercent ?? 0) / 100)
+          : null;
 
-  const peakPrice = state.inPosition
-    ? activeSide === 'SHORT'
-      ? (state.lowestPrice ?? state.entryPrice)
-      : (state.highestPrice ?? state.entryPrice)
-    : null;
+      const takeProfitTargetPrice =
+        pos.takeProfitPercent > 0
+          ? side === 'SHORT'
+            ? pos.entryPrice * (1 - pos.takeProfitPercent / 100)
+            : pos.entryPrice * (1 + pos.takeProfitPercent / 100)
+          : null;
 
-  const profitLock =
-    state.inPosition && state.trailingStopEnabled && state.entryPrice > 0 && peakPrice !== null
-      ? computeProfitLock({
-          side: activeSide,
-          entryPrice: state.entryPrice,
-          peakPrice,
-          currentTier: state.profitLockTier ?? (state.trailingArmed ? 1 : 0),
-          stopLossPercent: state.stopLossPercent,
-          trailingActivationPercent: state.trailingActivationPercent,
-          trailingCallbackPercent: state.trailingCallbackPercent,
-          feePercentPerSide: state.feePercentPerSide,
-        })
-      : null;
+      const peakPrice = side === 'SHORT' ? (pos.lowestPrice ?? pos.entryPrice) : (pos.highestPrice ?? pos.entryPrice);
+      const profitLock =
+        pos.trailingStopEnabled && pos.entryPrice > 0
+          ? computeProfitLock({
+              side,
+              entryPrice: pos.entryPrice,
+              peakPrice,
+              currentTier: pos.profitLockTier ?? (pos.trailingArmed ? 1 : 0),
+              stopLossPercent: pos.stopLossPercent,
+              trailingActivationPercent: pos.trailingActivationPercent,
+              trailingCallbackPercent: pos.trailingCallbackPercent,
+              feePercentPerSide: state.feePercentPerSide,
+            })
+          : null;
 
-  const grossUnrealizedUsdt =
-    state.inPosition && market.livePrice !== null
-      ? activeSide === 'SHORT'
-        ? (state.entryPrice - market.livePrice) * state.heldQty
-        : (market.livePrice - state.entryPrice) * state.heldQty
-      : null;
+      const estExitNotional = livePx !== null ? livePx * pos.heldQty : pos.entryQuoteUsdt;
+      const estRoundTripFeeUsdt =
+        pos.estFeeUsdt ?? (pos.entryQuoteUsdt + estExitNotional) * (Math.max(0, state.feePercentPerSide) / 100);
+      const grossUsdt =
+        livePx !== null
+          ? side === 'SHORT'
+            ? (pos.entryPrice - livePx) * pos.heldQty
+            : (livePx - pos.entryPrice) * pos.heldQty
+          : null;
+      const unrealizedPnlUsdt =
+        pos.unrealizedPnlUsdt !== undefined && pos.unrealizedPnlUsdt !== null
+          ? pos.unrealizedPnlUsdt
+          : grossUsdt !== null
+            ? grossUsdt - estRoundTripFeeUsdt
+            : null;
 
-  const estExitNotional =
-    state.inPosition && market.livePrice !== null ? market.livePrice * state.heldQty : state.entryQuoteUsdt;
-  const estRoundTripFeeUsdt = state.inPosition
-    ? (state.entryQuoteUsdt + estExitNotional) * (Math.max(0, state.feePercentPerSide) / 100)
-    : 0;
-  const unrealizedPnlUsdt =
-    grossUnrealizedUsdt !== null ? grossUnrealizedUsdt - estRoundTripFeeUsdt : null;
+      const marginBase =
+        pos.marginUsdt ?? (pos.marketType === 'FUTURES' ? pos.entryQuoteUsdt / Math.max(1, pos.leverage) : pos.entryQuoteUsdt);
+      const unrealizedPnlPct =
+        pos.unrealizedPnlPct !== undefined && pos.unrealizedPnlPct !== null
+          ? pos.unrealizedPnlPct
+          : unrealizedPnlUsdt !== null && marginBase > 0
+            ? (unrealizedPnlUsdt / marginBase) * 100
+            : null;
 
-  const marginBase =
-    state.marketType === 'FUTURES' ? state.entryQuoteUsdt / Math.max(1, state.leverage) : state.entryQuoteUsdt;
-  const unrealizedPnlPct =
-    state.inPosition && unrealizedPnlUsdt !== null && marginBase > 0
-      ? (unrealizedPnlUsdt / marginBase) * 100
-      : null;
+      const distanceToStopPct =
+        livePx !== null && livePx > 0
+          ? side === 'SHORT'
+            ? ((stopTriggerPrice - livePx) / livePx) * 100
+            : ((livePx - stopTriggerPrice) / livePx) * 100
+          : null;
 
-  const distanceToStopPct =
-    state.inPosition && market.livePrice !== null && stopTriggerPrice !== null && market.livePrice > 0
-      ? activeSide === 'SHORT'
-        ? ((stopTriggerPrice - market.livePrice) / market.livePrice) * 100
-        : ((market.livePrice - stopTriggerPrice) / market.livePrice) * 100
-      : null;
+      return {
+        pos,
+        side,
+        livePx,
+        stopTriggerPrice,
+        partialTpPrice,
+        takeProfitTargetPrice,
+        profitLock,
+        estRoundTripFeeUsdt,
+        unrealizedPnlUsdt,
+        marginBase,
+        unrealizedPnlPct,
+        distanceToStopPct,
+      };
+    });
+  }, [openPositions, state.symbol, state.feePercentPerSide, market.livePrice, breakevenPct]);
+
+  const combinedTotals = useMemo(() => {
+    if (openSummary && openSummary.count === openPositions.length) {
+      return openSummary;
+    }
+    let totalMarginUsdt = 0;
+    let totalNotionalUsdt = 0;
+    let totalUnrealizedPnlUsdt = 0;
+    let totalEstFeesUsdt = 0;
+    for (const item of enrichedPositions) {
+      totalMarginUsdt += item.marginBase;
+      totalNotionalUsdt += item.pos.entryQuoteUsdt;
+      totalEstFeesUsdt += item.estRoundTripFeeUsdt;
+      if (item.unrealizedPnlUsdt !== null) {
+        totalUnrealizedPnlUsdt += item.unrealizedPnlUsdt;
+      }
+    }
+    const totalUnrealizedRoePct =
+      totalMarginUsdt > 0 ? (totalUnrealizedPnlUsdt / totalMarginUsdt) * 100 : 0;
+    return {
+      count: openPositions.length,
+      maxOpenPositions,
+      totalMarginUsdt,
+      totalNotionalUsdt,
+      totalUnrealizedPnlUsdt,
+      totalUnrealizedRoePct,
+      totalEstFeesUsdt,
+    };
+  }, [openSummary, openPositions.length, enrichedPositions, maxOpenPositions]);
 
   const winRate =
     state.totalTrades > 0 ? Math.round((state.winningTrades / state.totalTrades) * 100) : 0;
@@ -272,17 +398,23 @@ export function OverviewPanel({
     ? 'Bot Stopped'
     : state.paused
       ? 'Bot Paused'
-      : state.inPosition
-        ? `Running · ${activeSide} Position Open`
-        : 'Running · Autonomous Guard Active';
+      : openPositions.length > 1
+        ? `Running · ${openPositions.length}/${maxOpenPositions} Positions Open`
+        : openPositions.length === 1
+          ? `Running · ${openPositions[0].positionSide} ${openPositions[0].symbol} Open`
+          : 'Running · Autonomous Guard Active';
 
   const nextActionHint = !state.botRunning
     ? 'Click Start to let the autonomous engine inspect trend, volatility, and live candles.'
     : state.paused
       ? 'New entries are paused. Real-time 0ms Stop-Loss, Take-Profit & Trailing Lock stay active.'
-      : indicator?.decisionNote || 'Evaluating real-time multi-timeframe structure & dynamic ATR risk.';
+      : openPositions.length > 0 && openPositions.length < maxOpenPositions
+        ? `Holding ${openPositions.length}/${maxOpenPositions} trades — continuing to scan other trending coins for open slots.`
+        : indicator?.decisionNote || 'Evaluating real-time multi-timeframe structure & dynamic ATR risk.';
 
   const regimeMeta = indicator ? formatRegimeLabel(indicator.regime) : null;
+  const dailyPnl = state.dailyRealizedPnlUsdt ?? 0;
+  const profitShieldActive = dailyPnl > 0;
 
   return (
     <div className="space-y-6">
@@ -356,7 +488,8 @@ export function OverviewPanel({
             <button
               type="button"
               onClick={async () => {
-                setConfirmClose(false);
+                setConfirmCloseSymbol(null);
+                setConfirmCloseAll(false);
                 setReasonFilter('ALL');
                 await onReset();
               }}
@@ -411,7 +544,8 @@ export function OverviewPanel({
           const isDirty =
             validMargin !== state.quoteAmountUsdt ||
             draftLeverage !== state.leverage ||
-            validDailyLoss !== currentDailyLossCap;
+            validDailyLoss !== currentDailyLossCap ||
+            draftMaxOpenPositions !== maxOpenPositions;
           const autoRotate = state.autoRotateCoins !== false;
           const newsEventEnabled = state.newsEventTradingEnabled !== false;
 
@@ -424,22 +558,33 @@ export function OverviewPanel({
                   <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
                     {allCoins.map((sym) => {
                       const active = sym === state.symbol;
+                      const openPosForSym = openPositions.find((p) => p.symbol === sym);
                       return (
                         <button
                           key={sym}
                           type="button"
-                          disabled={actionLoading || (state.inPosition && !active)}
+                          disabled={actionLoading}
                           onClick={() => {
                             if (!active) {
                               void onUpdateConfig({ symbol: sym });
                             }
                           }}
-                          className={`px-2.5 py-1 text-xs font-mono font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50 ${
+                          title={openPosForSym ? `${sym} has an open ${openPosForSym.positionSide} position — click to view chart` : `View ${sym}`}
+                          className={`px-2.5 py-1 text-xs font-mono font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50 inline-flex items-center gap-1.5 ${
                             active
                               ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 shadow-sm'
-                              : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-white/70 dark:hover:bg-slate-700/70'
+                              : openPosForSym
+                                ? 'text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20'
+                                : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-white/70 dark:hover:bg-slate-700/70'
                           }`}
                         >
+                          {openPosForSym && (
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full ${
+                                openPosForSym.positionSide === 'LONG' ? 'bg-emerald-500' : 'bg-red-500'
+                              }`}
+                            />
+                          )}
                           {sym.replace('USDT', '')}
                         </button>
                       );
@@ -461,7 +606,7 @@ export function OverviewPanel({
                     <input
                       type="text"
                       value={customCoin}
-                      disabled={actionLoading || state.inPosition}
+                      disabled={actionLoading}
                       onChange={(e) => setCustomCoin(e.target.value.toUpperCase())}
                       placeholder="SUI / AVAX"
                       aria-label="Add custom coin"
@@ -469,7 +614,7 @@ export function OverviewPanel({
                     />
                     <button
                       type="submit"
-                      disabled={actionLoading || state.inPosition || customCoin.trim().length < 2}
+                      disabled={actionLoading || customCoin.trim().length < 2}
                       className="h-7 px-2.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-md disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
                     >
                       Go
@@ -634,6 +779,25 @@ export function OverviewPanel({
                     />
                   </div>
 
+                  <div>
+                    <label htmlFor="cfg-max-open" className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
+                      Max Open Trades
+                    </label>
+                    <select
+                      id="cfg-max-open"
+                      value={draftMaxOpenPositions}
+                      disabled={actionLoading}
+                      onChange={(e) => setDraftMaxOpenPositions(Number(e.target.value))}
+                      className="h-8 px-2.5 text-xs font-mono tabular-nums bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+                    >
+                      {[1, 2, 3, 4, 5].map((n) => (
+                        <option key={n} value={n}>
+                          {n} {n === 1 ? 'coin' : 'coins'}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
                   <button
                     type="button"
                     disabled={actionLoading || !isDirty || validMargin < 0.25 || validDailyLoss < 0.5}
@@ -642,6 +806,7 @@ export function OverviewPanel({
                         quoteAmountUsdt: validMargin,
                         leverage: draftLeverage,
                         maxDailyLossUsdt: validDailyLoss,
+                        maxOpenPositions: draftMaxOpenPositions,
                       })
                     }
                     className="h-8 px-3.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-800 dark:disabled:text-slate-500 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
@@ -705,13 +870,13 @@ export function OverviewPanel({
                     {autoRotate && (
                       <>
                         <span aria-hidden="true"> · </span>
-                        <span>Scanning eligible coins when idle</span>
+                        <span>Scanning trending coins (up to {maxOpenPositions} concurrent)</span>
                       </>
                     )}
-                    {state.inPosition && (
+                    {!autoRotate && (
                       <>
                         <span aria-hidden="true"> · </span>
-                        <span className="text-slate-400 dark:text-slate-500">Close position to switch coin</span>
+                        <span>Single-coin focus · Max {maxOpenPositions} concurrent</span>
                       </>
                     )}
                   </div>
@@ -768,7 +933,7 @@ export function OverviewPanel({
                   ? 'text-slate-600 dark:text-slate-400'
                   : state.paused
                     ? 'text-red-600 dark:text-red-400'
-                    : state.inPosition
+                    : openPositions.length > 0
                       ? 'text-emerald-700 dark:text-emerald-400'
                       : 'text-slate-900 dark:text-slate-100'
               }`}
@@ -777,15 +942,19 @@ export function OverviewPanel({
                 ? 'Stopped'
                 : state.paused
                   ? 'Paused'
-                  : state.inPosition
-                    ? `${activeSide} Open`
-                    : 'Watching'}
+                  : openPositions.length > 1
+                    ? `${openPositions.length} / ${maxOpenPositions} Open`
+                    : openPositions.length === 1
+                      ? `${openPositions[0].positionSide} Open`
+                      : 'Watching'}
             </span>
-            <span className="text-xs text-slate-500 dark:text-slate-400 font-mono">{state.symbol}</span>
+            <span className="text-xs text-slate-500 dark:text-slate-400 font-mono">
+              {openPositions.length === 1 ? openPositions[0].symbol : state.symbol}
+            </span>
           </div>
           <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
             {state.marketType === 'FUTURES' ? `Futures ${state.leverage}x` : 'Spot'} · {environment.executionMode} ·{' '}
-            {state.quoteAmountUsdt} USDT
+            {state.quoteAmountUsdt} USDT · Slots {openPositions.length}/{maxOpenPositions}
           </div>
         </div>
 
@@ -867,10 +1036,12 @@ export function OverviewPanel({
           </div>
           <div
             className={`mt-2 text-xl font-semibold font-mono tabular-nums ${
-              (state.dailyRealizedPnlUsdt ?? 0) <= -(state.maxDailyLossUsdt ?? 3) ||
-              state.consecutiveLosses >= state.maxConsecutiveLosses
+              dailyPnl <= -(state.maxDailyLossUsdt ?? 3) ||
+              (!profitShieldActive && state.consecutiveLosses >= state.maxConsecutiveLosses) ||
+              (profitShieldActive && state.consecutiveLosses >= state.maxConsecutiveLosses * 2) ||
+              (state.paused && state.pauseReason && /consecutive|Daily max loss/i.test(state.pauseReason))
                 ? 'text-red-600 dark:text-red-400'
-                : (state.dailyRealizedPnlUsdt ?? 0) < 0 || state.consecutiveLosses > 0
+                : dailyPnl < 0 || state.consecutiveLosses > 0
                   ? 'text-amber-600 dark:text-amber-400'
                   : 'text-slate-900 dark:text-slate-100'
             }`}
@@ -878,24 +1049,25 @@ export function OverviewPanel({
             {state.consecutiveLosses} / {state.maxConsecutiveLosses} losses
           </div>
           <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-            Today {(state.dailyRealizedPnlUsdt ?? 0) >= 0 ? '+' : ''}
-            {(state.dailyRealizedPnlUsdt ?? 0).toFixed(2)} / -${(state.maxDailyLossUsdt ?? 3).toFixed(2)} cap · BTC &amp; Spread Guard ON
+            Today {dailyPnl >= 0 ? '+' : ''}
+            {dailyPnl.toFixed(2)} / -${(state.maxDailyLossUsdt ?? 3).toFixed(2)} cap ·{' '}
+            {profitShieldActive ? 'Profit Shield ON' : 'BTC & Spread Guard ON'}
           </div>
         </div>
       </div>
 
-      {/* Active Position & Real-Time Risk Monitor */}
+      {/* Active Positions & Combined Real-Time Profit Monitor */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6">
         <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
           <div>
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              Active Trade &amp; Real-Time Risk Monitor
+              Active Trades &amp; Real-Time Profit Monitor ({openPositions.length} / {maxOpenPositions} Open)
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Evaluated every live Binance tick (0ms) · State saved in state.json · Uptime {formatUptime(environment.uptimeSeconds)}
+              Evaluated every live Binance tick (0ms) across all open coins · Uptime {formatUptime(environment.uptimeSeconds)}
             </p>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
               onClick={onRefresh}
@@ -905,33 +1077,36 @@ export function OverviewPanel({
               <RefreshCw className="w-3.5 h-3.5" />
               Sync
             </button>
-            {state.inPosition && !confirmClose && (
+            {openPositions.length > 1 && !confirmCloseAll && (
               <button
                 type="button"
-                onClick={() => setConfirmClose(true)}
+                onClick={() => {
+                  setConfirmCloseSymbol(null);
+                  setConfirmCloseAll(true);
+                }}
                 disabled={actionLoading}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 rounded-lg hover:bg-red-100 dark:hover:bg-red-900/60 transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 <XCircle className="w-3.5 h-3.5" />
-                Close Position
+                Close All ({openPositions.length})
               </button>
             )}
-            {state.inPosition && confirmClose && (
+            {openPositions.length > 1 && confirmCloseAll && (
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={async () => {
-                    setConfirmClose(false);
-                    await onManualClose();
+                    setConfirmCloseAll(false);
+                    await onManualClose(undefined, true);
                   }}
                   disabled={actionLoading}
                   className="px-3 py-1.5 text-xs font-medium text-white bg-red-600 rounded-lg hover:bg-red-700 cursor-pointer whitespace-nowrap"
                 >
-                  Confirm Close Now
+                  Confirm Close All
                 </button>
                 <button
                   type="button"
-                  onClick={() => setConfirmClose(false)}
+                  onClick={() => setConfirmCloseAll(false)}
                   className="px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer whitespace-nowrap"
                 >
                   Cancel
@@ -941,125 +1116,301 @@ export function OverviewPanel({
           </div>
         </div>
 
-        {state.inPosition ? (
-          <div className="pt-5 grid grid-cols-2 sm:grid-cols-4 gap-6">
-            <div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">Pair &amp; Direction</div>
-              <div className="mt-1 text-sm font-semibold font-mono text-slate-900 dark:text-slate-100">
-                {state.symbol}{' '}
-                <span className={activeSide === 'LONG' ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}>
-                  {activeSide}
-                </span>
+        {openPositions.length > 0 ? (
+          <div className="pt-5 space-y-5">
+            {/* Combined Portfolio Open Trades PnL Banner */}
+            <div
+              className={`rounded-xl border p-4 grid grid-cols-2 lg:grid-cols-4 gap-4 ${
+                combinedTotals.totalUnrealizedPnlUsdt >= 0
+                  ? 'bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-900/70'
+                  : 'bg-red-50/70 dark:bg-red-950/25 border-red-200 dark:border-red-900/70'
+              }`}
+            >
+              <div>
+                <div className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                  Combined Open Net PnL ({openPositions.length} {openPositions.length === 1 ? 'Trade' : 'Trades'})
+                </div>
+                <div
+                  className={`mt-1 text-lg font-bold font-mono tabular-nums ${
+                    combinedTotals.totalUnrealizedPnlUsdt >= 0
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : 'text-red-600 dark:text-red-400'
+                  }`}
+                >
+                  {combinedTotals.totalUnrealizedPnlUsdt >= 0 ? '+' : ''}
+                  {combinedTotals.totalUnrealizedPnlUsdt.toFixed(3)} USDT
+                </div>
+                <div className="mt-0.5 text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                  {combinedTotals.totalUnrealizedRoePct >= 0 ? '+' : ''}
+                  {combinedTotals.totalUnrealizedRoePct.toFixed(2)}% Combined ROE
+                </div>
               </div>
-              <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-mono">
-                {state.marketType === 'FUTURES' ? `${state.leverage}x` : 'Spot'} · #{state.entryOrderId}
+
+              <div>
+                <div className="text-[11px] font-medium text-slate-600 dark:text-slate-400">Open Positions</div>
+                <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                  {openPositions.length} / {maxOpenPositions} Active Slots
+                </div>
+                <div className="mt-0.5 text-xs font-mono text-slate-600 dark:text-slate-400 truncate">
+                  {openPositions.map((p) => `${p.symbol.replace('USDT', '')} ${p.positionSide === 'LONG' ? 'L' : 'S'}`).join(' · ')}
+                </div>
               </div>
-            </div>
-            <div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">Entry Price</div>
-              <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                ${formatPrice(state.entryPrice)}
+
+              <div>
+                <div className="text-[11px] font-medium text-slate-600 dark:text-slate-400">Total Margin &amp; Exposure</div>
+                <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                  ${combinedTotals.totalMarginUsdt.toFixed(2)} Margin
+                </div>
+                <div className="mt-0.5 text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                  Notional ${combinedTotals.totalNotionalUsdt.toFixed(2)} USDT
+                </div>
               </div>
-              <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">{formatTime(state.entryTime)}</div>
-            </div>
-            <div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">Held Quantity</div>
-              <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                {state.heldQty}
-              </div>
-              <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                Notional: {state.entryQuoteUsdt.toFixed(2)} USDT
-              </div>
-            </div>
-            <div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">Net Unrealized PnL (After Fees)</div>
-              <div
-                className={`mt-1 text-sm font-semibold font-mono tabular-nums ${
-                  unrealizedPnlUsdt !== null && unrealizedPnlUsdt >= 0
-                    ? 'text-emerald-700 dark:text-emerald-400'
-                    : 'text-red-600 dark:text-red-400'
-                }`}
-              >
-                {unrealizedPnlUsdt !== null
-                  ? `${unrealizedPnlUsdt >= 0 ? '+' : ''}${unrealizedPnlUsdt.toFixed(3)} USDT`
-                  : '—'}
-              </div>
-              <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                {unrealizedPnlPct !== null
-                  ? `${unrealizedPnlPct >= 0 ? '+' : ''}${unrealizedPnlPct.toFixed(2)}% ROI · Fee ~$${estRoundTripFeeUsdt.toFixed(3)}`
-                  : 'Awaiting ticker'}
-              </div>
-            </div>
-            <div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">
-                {state.partialTpTaken ? 'Runner Breakeven Floor' : 'Auto Stop-Loss Trigger'}
-              </div>
-              <div
-                className={`mt-1 text-sm font-semibold font-mono tabular-nums ${
-                  state.partialTpTaken ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'
-                }`}
-              >
-                ${formatPrice(stopTriggerPrice)}
-              </div>
-              <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                {state.partialTpTaken
-                  ? `Fee-safe +${breakevenPct.toFixed(2)}% (TP1 +$${(state.partialTpRealizedUsdt ?? 0).toFixed(2)} banked)`
-                  : distanceToStopPct !== null
-                    ? `${distanceToStopPct >= 0 ? '+' : ''}${distanceToStopPct.toFixed(2)}% buffer`
-                    : `${state.stopLossPercent}% dynamic SL`}
-                {state.exchangeStopOrderId ? ` · STOP #${state.exchangeStopOrderId}` : ''}
+
+              <div>
+                <div className="text-[11px] font-medium text-slate-600 dark:text-slate-400">Est. Round-Trip Fees</div>
+                <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                  ~${combinedTotals.totalEstFeesUsdt.toFixed(3)} USDT
+                </div>
+                <div className="mt-0.5 text-xs font-mono text-slate-600 dark:text-slate-400">
+                  Already deducted from Net PnL
+                </div>
               </div>
             </div>
-            <div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">
-                {state.partialTpTaken ? 'Runner Target (TP2)' : 'TP1 (50%) / Full TP2'}
-              </div>
-              <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
-                {!state.partialTpTaken && partialTpPrice !== null
-                  ? `$${formatPrice(partialTpPrice)} → $${formatPrice(takeProfitTargetPrice)}`
-                  : takeProfitTargetPrice !== null
-                    ? `$${formatPrice(takeProfitTargetPrice)}`
-                    : 'Dynamic'}
-              </div>
-              <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                {!state.partialTpTaken && (state.partialTakeProfitPercent ?? 0) > 0
-                  ? `50% @ +${state.partialTakeProfitPercent}% · Runner +${state.takeProfitPercent}%`
-                  : `+${state.takeProfitPercent}% move (+${(state.takeProfitPercent * (state.marketType === 'FUTURES' ? state.leverage : 1)).toFixed(1)}% ROI)`}
-              </div>
-            </div>
-            <div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">4-Tier Progressive Profit Lock</div>
-              <div
-                className={`mt-1 text-sm font-semibold font-mono tabular-nums ${
-                  profitLock && profitLock.tier >= 1 ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-900 dark:text-slate-100'
-                }`}
-              >
-                {!state.trailingStopEnabled || !profitLock
-                  ? 'Disabled'
-                  : profitLock.tier >= 1 && profitLock.lockPrice !== null
-                    ? `Lock ${profitLock.tier}/4 · $${formatPrice(profitLock.lockPrice)}`
-                    : `Arms Lock 1/4 @ $${formatPrice(profitLock.nextTierArmPrice)}`}
-              </div>
-              <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                {!state.trailingStopEnabled || !profitLock
-                  ? 'Enable trailing lock in Settings'
-                  : profitLock.tier >= 1
-                    ? `Peak +${profitLock.peakGainPct.toFixed(2)}% · Locked +${(profitLock.lockedGainPct ?? 0).toFixed(2)}%${
-                        profitLock.nextTier && profitLock.nextTierArmPrice !== null
-                          ? ` · Next ${profitLock.nextTier}/4 @ $${formatPrice(profitLock.nextTierArmPrice)}`
-                          : ' · Max Tier (86% peak)'
-                      }`
-                    : `Needs +${(profitLock.nextTierArmPct ?? state.trailingActivationPercent).toFixed(2)}% · 4-tier ratchet`}
-              </div>
-            </div>
-            <div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">Last Tick Check</div>
-              <div className="mt-1 text-sm font-medium font-mono tabular-nums text-slate-900 dark:text-slate-100">
-                {formatTime(state.lastStopLossCheckAt)}
-              </div>
-              <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                {market.streamConnected ? 'Real-time tick stream' : 'Fallback 5s'}
-              </div>
+
+            {/* Individual Open Trade Cards */}
+            <div className="space-y-4">
+              {enrichedPositions.map((item) => {
+                const {
+                  pos,
+                  side,
+                  livePx,
+                  stopTriggerPrice,
+                  partialTpPrice,
+                  takeProfitTargetPrice,
+                  profitLock,
+                  estRoundTripFeeUsdt,
+                  unrealizedPnlUsdt,
+                  unrealizedPnlPct,
+                  distanceToStopPct,
+                } = item;
+                const isChartFocused = pos.symbol === state.symbol;
+                const isConfirmingThis = confirmCloseSymbol === pos.symbol;
+
+                return (
+                  <div
+                    key={pos.symbol}
+                    className={`rounded-xl border p-5 transition-colors ${
+                      isChartFocused
+                        ? 'border-slate-400 dark:border-slate-600 bg-slate-50/60 dark:bg-slate-800/40'
+                        : 'border-slate-200 dark:border-slate-800 bg-slate-50/30 dark:bg-slate-900/60'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-800">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <button
+                          type="button"
+                          disabled={actionLoading || isChartFocused}
+                          onClick={() => void onUpdateConfig({ symbol: pos.symbol })}
+                          className={`text-sm font-bold font-mono inline-flex items-center gap-2 cursor-pointer disabled:cursor-default ${
+                            isChartFocused
+                              ? 'text-slate-900 dark:text-white'
+                              : 'text-slate-800 dark:text-slate-200 hover:underline'
+                          }`}
+                        >
+                          <span>{pos.symbol}</span>
+                          <span className={side === 'LONG' ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}>
+                            {side}
+                          </span>
+                        </button>
+                        <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                          {pos.marketType === 'FUTURES' ? `${pos.leverage}x` : 'Spot'} · #{pos.entryOrderId || 'LIVE'}
+                          {isChartFocused ? ' · Chart Active' : ''}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-3">
+                        <div className="text-right font-mono tabular-nums">
+                          <span
+                            className={`text-sm font-bold ${
+                              unrealizedPnlUsdt !== null && unrealizedPnlUsdt >= 0
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-red-600 dark:text-red-400'
+                            }`}
+                          >
+                            {unrealizedPnlUsdt !== null
+                              ? `${unrealizedPnlUsdt >= 0 ? '+' : ''}${unrealizedPnlUsdt.toFixed(3)} USDT`
+                              : '—'}
+                          </span>
+                          {unrealizedPnlPct !== null && (
+                            <span className="ml-1.5 text-xs text-slate-500 dark:text-slate-400">
+                              ({unrealizedPnlPct >= 0 ? '+' : ''}
+                              {unrealizedPnlPct.toFixed(2)}% ROE)
+                            </span>
+                          )}
+                        </div>
+
+                        {!isChartFocused && (
+                          <button
+                            type="button"
+                            disabled={actionLoading}
+                            onClick={() => void onUpdateConfig({ symbol: pos.symbol })}
+                            className="px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                          >
+                            View Chart
+                          </button>
+                        )}
+
+                        {!isConfirmingThis ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmCloseAll(false);
+                              setConfirmCloseSymbol(pos.symbol);
+                            }}
+                            disabled={actionLoading}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 rounded-lg hover:bg-red-100 dark:hover:bg-red-900/60 cursor-pointer whitespace-nowrap"
+                          >
+                            <XCircle className="w-3.5 h-3.5" />
+                            Close {pos.symbol.replace('USDT', '')}
+                          </button>
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                setConfirmCloseSymbol(null);
+                                await onManualClose(pos.symbol, false);
+                              }}
+                              disabled={actionLoading}
+                              className="px-2.5 py-1 text-xs font-medium text-white bg-red-600 rounded-lg hover:bg-red-700 cursor-pointer whitespace-nowrap"
+                            >
+                              Confirm Close
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmCloseSymbol(null)}
+                              className="px-2.5 py-1 text-xs font-medium text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer whitespace-nowrap"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="pt-4 grid grid-cols-2 sm:grid-cols-4 gap-5">
+                      <div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400">Entry Price</div>
+                        <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                          ${formatPrice(pos.entryPrice)}
+                        </div>
+                        <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                          {formatTime(pos.entryTime)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400">Live Price &amp; Qty</div>
+                        <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                          {livePx !== null ? `$${formatPrice(livePx)}` : 'Syncing...'}
+                        </div>
+                        <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                          Qty {pos.heldQty} · {pos.entryQuoteUsdt.toFixed(2)} USDT
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400">Net Unrealized PnL (After Fees)</div>
+                        <div
+                          className={`mt-1 text-sm font-semibold font-mono tabular-nums ${
+                            unrealizedPnlUsdt !== null && unrealizedPnlUsdt >= 0
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-red-600 dark:text-red-400'
+                          }`}
+                        >
+                          {unrealizedPnlUsdt !== null
+                            ? `${unrealizedPnlUsdt >= 0 ? '+' : ''}${unrealizedPnlUsdt.toFixed(3)} USDT`
+                            : '—'}
+                        </div>
+                        <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                          {unrealizedPnlPct !== null
+                            ? `${unrealizedPnlPct >= 0 ? '+' : ''}${unrealizedPnlPct.toFixed(2)}% ROE · Fee ~$${estRoundTripFeeUsdt.toFixed(3)}`
+                            : 'Awaiting ticker'}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400">Last Tick Check</div>
+                        <div className="mt-1 text-sm font-medium font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                          {formatTime(pos.lastStopLossCheckAt)}
+                        </div>
+                        <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                          {market.streamConnected ? 'Real-time tick stream' : 'Fallback 5s'}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400">
+                          {pos.partialTpTaken ? 'Runner Breakeven Floor' : 'Auto Stop-Loss Trigger'}
+                        </div>
+                        <div
+                          className={`mt-1 text-sm font-semibold font-mono tabular-nums ${
+                            pos.partialTpTaken ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'
+                          }`}
+                        >
+                          ${formatPrice(stopTriggerPrice)}
+                        </div>
+                        <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                          {pos.partialTpTaken
+                            ? `Fee-safe +${breakevenPct.toFixed(2)}% (TP1 +$${(pos.partialTpRealizedUsdt ?? 0).toFixed(2)} banked)`
+                            : distanceToStopPct !== null
+                              ? `${distanceToStopPct >= 0 ? '+' : ''}${distanceToStopPct.toFixed(2)}% buffer`
+                              : `${pos.stopLossPercent}% dynamic SL`}
+                          {pos.exchangeStopOrderId ? ` · STOP #${pos.exchangeStopOrderId}` : ''}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400">
+                          {pos.partialTpTaken ? 'Runner Target (TP2)' : 'TP1 (50%) / Full TP2'}
+                        </div>
+                        <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                          {!pos.partialTpTaken && partialTpPrice !== null
+                            ? `$${formatPrice(partialTpPrice)} → $${formatPrice(takeProfitTargetPrice)}`
+                            : takeProfitTargetPrice !== null
+                              ? `$${formatPrice(takeProfitTargetPrice)}`
+                              : 'Dynamic'}
+                        </div>
+                        <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                          {!pos.partialTpTaken && (pos.partialTakeProfitPercent ?? 0) > 0
+                            ? `50% @ +${pos.partialTakeProfitPercent}% · Runner +${pos.takeProfitPercent}%`
+                            : `+${pos.takeProfitPercent}% move (+${(pos.takeProfitPercent * (pos.marketType === 'FUTURES' ? pos.leverage : 1)).toFixed(1)}% ROE)`}
+                        </div>
+                      </div>
+                      <div className="col-span-2">
+                        <div className="text-xs text-slate-500 dark:text-slate-400">4-Tier Progressive Profit Lock</div>
+                        <div
+                          className={`mt-1 text-sm font-semibold font-mono tabular-nums ${
+                            profitLock && profitLock.tier >= 1 ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-900 dark:text-slate-100'
+                          }`}
+                        >
+                          {!pos.trailingStopEnabled || !profitLock
+                            ? 'Disabled'
+                            : profitLock.tier >= 1 && profitLock.lockPrice !== null
+                              ? `Lock ${profitLock.tier}/4 · $${formatPrice(profitLock.lockPrice)}`
+                              : `Arms Lock 1/4 @ $${formatPrice(profitLock.nextTierArmPrice)}`}
+                        </div>
+                        <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                          {!pos.trailingStopEnabled || !profitLock
+                            ? 'Enable trailing lock in Settings'
+                            : profitLock.tier >= 1
+                              ? `Peak +${profitLock.peakGainPct.toFixed(2)}% · Locked +${(profitLock.lockedGainPct ?? 0).toFixed(2)}%${
+                                  profitLock.nextTier && profitLock.nextTierArmPrice !== null
+                                    ? ` · Next ${profitLock.nextTier}/4 @ $${formatPrice(profitLock.nextTierArmPrice)}`
+                                    : ' · Max Tier (86% peak)'
+                                }`
+                              : `Needs +${(profitLock.nextTierArmPct ?? pos.trailingActivationPercent).toFixed(2)}% · 4-tier ratchet`}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
         ) : (
@@ -1070,7 +1421,7 @@ export function OverviewPanel({
                   ? 'No active open position — press Start to run the autonomous algorithm'
                   : state.cooldownCandlesRemaining > 0
                     ? `Post-loss cooldown (${state.cooldownCandlesRemaining} candles left) — guarding capital`
-                    : 'No active open position — waiting for aligned trend & momentum confirmation'}
+                    : `No active open position — scanning coins for up to ${maxOpenPositions} concurrent trades`}
               </div>
               <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
                 Last event: {state.lastSignalSummary || 'None recorded yet'}

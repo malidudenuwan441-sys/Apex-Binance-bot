@@ -174,6 +174,51 @@ export function LiveCandlestickChart({
 
   const [hovered, setHovered] = useState<HoveredCandleInfo | null>(null);
 
+  const activePos = useMemo(() => {
+    if (state.openPositions) {
+      return state.openPositions.find((p) => p.symbol === symbol) ?? null;
+    }
+    if (state.inPosition && state.symbol === symbol && state.entryPrice > 0) {
+      return {
+        symbol: state.symbol,
+        positionSide: state.positionSide || 'LONG',
+        entryPrice: state.entryPrice,
+        entryTime: state.entryTime,
+        stopLossPercent: state.stopLossPercent,
+        partialTakeProfitPercent: state.partialTakeProfitPercent ?? 0,
+        takeProfitPercent: state.takeProfitPercent,
+        partialTpTaken: Boolean(state.partialTpTaken),
+        trailingStopEnabled: state.trailingStopEnabled,
+        trailingActivationPercent: state.trailingActivationPercent,
+        trailingCallbackPercent: state.trailingCallbackPercent,
+        highestPrice: state.highestPrice ?? state.entryPrice,
+        lowestPrice: state.lowestPrice ?? state.entryPrice,
+        trailingArmed: state.trailingArmed,
+        profitLockTier: state.profitLockTier ?? (state.trailingArmed ? 1 : 0),
+      };
+    }
+    return null;
+  }, [
+    state.openPositions,
+    state.inPosition,
+    state.symbol,
+    state.positionSide,
+    state.entryPrice,
+    state.entryTime,
+    state.stopLossPercent,
+    state.partialTakeProfitPercent,
+    state.takeProfitPercent,
+    state.partialTpTaken,
+    state.trailingStopEnabled,
+    state.trailingActivationPercent,
+    state.trailingCallbackPercent,
+    state.highestPrice,
+    state.lowestPrice,
+    state.trailingArmed,
+    state.profitLockTier,
+    symbol,
+  ]);
+
   const dedupedCandles = useMemo(() => {
     if (!candles || candles.length === 0) {
       return [];
@@ -499,9 +544,9 @@ export function LiveCandlestickChart({
       }
     }
 
-    if (state.inPosition && state.symbol === symbol && state.entryTime) {
-      const activeSide = state.positionSide || 'LONG';
-      const activeCandleTime = findMatchingCandleTime(state.entryTime, sortedTimes, tfSec);
+    if (activePos && activePos.entryTime) {
+      const activeSide = activePos.positionSide || 'LONG';
+      const activeCandleTime = findMatchingCandleTime(activePos.entryTime, sortedTimes, tfSec);
       if (activeCandleTime !== null) {
         markers.push({
           time: activeCandleTime as UTCTimestamp,
@@ -515,7 +560,7 @@ export function LiveCandlestickChart({
 
     markers.sort((a, b) => Number(a.time) - Number(b.time));
     markersPlugin.setMarkers(markers);
-  }, [dedupedCandles, state.tradeHistory, state.inPosition, state.entryTime, state.positionSide, state.symbol, symbol, timeframe]);
+  }, [dedupedCandles, state.tradeHistory, activePos, symbol, timeframe]);
 
   // Render live Entry, Stop-Loss, Take-Profit, and Trailing Profit Lock lines when a trade is active
   useEffect(() => {
@@ -540,43 +585,43 @@ export function LiveCandlestickChart({
     clearLine(tpLineRef);
     clearLine(trailLineRef);
 
-    if (!state.inPosition || state.symbol !== symbol || state.entryPrice <= 0) {
+    if (!activePos || activePos.entryPrice <= 0) {
       return;
     }
 
-    const activeSide = state.positionSide || 'LONG';
+    const activeSide = activePos.positionSide || 'LONG';
     const breakevenPct = Math.max(0.14, state.feePercentPerSide * 2 + 0.04);
-    const slPrice = state.partialTpTaken
+    const slPrice = activePos.partialTpTaken
       ? activeSide === 'SHORT'
-        ? state.entryPrice * (1 - breakevenPct / 100)
-        : state.entryPrice * (1 + breakevenPct / 100)
+        ? activePos.entryPrice * (1 - breakevenPct / 100)
+        : activePos.entryPrice * (1 + breakevenPct / 100)
       : activeSide === 'SHORT'
-        ? state.entryPrice * (1 + state.stopLossPercent / 100)
-        : state.entryPrice * (1 - state.stopLossPercent / 100);
+        ? activePos.entryPrice * (1 + activePos.stopLossPercent / 100)
+        : activePos.entryPrice * (1 - activePos.stopLossPercent / 100);
 
     const tpPrice =
-      state.takeProfitPercent > 0
+      activePos.takeProfitPercent > 0
         ? activeSide === 'SHORT'
-          ? state.entryPrice * (1 - state.takeProfitPercent / 100)
-          : state.entryPrice * (1 + state.takeProfitPercent / 100)
+          ? activePos.entryPrice * (1 - activePos.takeProfitPercent / 100)
+          : activePos.entryPrice * (1 + activePos.takeProfitPercent / 100)
         : null;
 
-    const peakPrice = activeSide === 'SHORT' ? (state.lowestPrice ?? state.entryPrice) : (state.highestPrice ?? state.entryPrice);
-    const profitLock = state.trailingStopEnabled
+    const peakPrice = activeSide === 'SHORT' ? (activePos.lowestPrice ?? activePos.entryPrice) : (activePos.highestPrice ?? activePos.entryPrice);
+    const profitLock = activePos.trailingStopEnabled
       ? computeProfitLock({
           side: activeSide,
-          entryPrice: state.entryPrice,
+          entryPrice: activePos.entryPrice,
           peakPrice,
-          currentTier: state.profitLockTier ?? (state.trailingArmed ? 1 : 0),
-          stopLossPercent: state.stopLossPercent,
-          trailingActivationPercent: state.trailingActivationPercent,
-          trailingCallbackPercent: state.trailingCallbackPercent,
+          currentTier: activePos.profitLockTier ?? (activePos.trailingArmed ? 1 : 0),
+          stopLossPercent: activePos.stopLossPercent,
+          trailingActivationPercent: activePos.trailingActivationPercent,
+          trailingCallbackPercent: activePos.trailingCallbackPercent,
           feePercentPerSide: state.feePercentPerSide,
         })
       : null;
 
     entryLineRef.current = candleSeries.createPriceLine({
-      price: state.entryPrice,
+      price: activePos.entryPrice,
       color: '#38bdf8',
       lineWidth: 1,
       lineStyle: LineStyle.Solid,
@@ -586,11 +631,11 @@ export function LiveCandlestickChart({
 
     slLineRef.current = candleSeries.createPriceLine({
       price: slPrice,
-      color: state.partialTpTaken ? '#10b981' : '#f6465d',
+      color: activePos.partialTpTaken ? '#10b981' : '#f6465d',
       lineWidth: 1,
       lineStyle: LineStyle.Dashed,
       axisLabelVisible: true,
-      title: state.partialTpTaken ? `BE SAFE +${breakevenPct.toFixed(2)}%` : `SL -${state.stopLossPercent}%`,
+      title: activePos.partialTpTaken ? `BE SAFE +${breakevenPct.toFixed(2)}%` : `SL -${activePos.stopLossPercent}%`,
     });
 
     if (tpPrice !== null) {
@@ -600,11 +645,11 @@ export function LiveCandlestickChart({
         lineWidth: 1,
         lineStyle: LineStyle.Dashed,
         axisLabelVisible: true,
-        title: state.partialTpTaken
-          ? `TP2 +${state.takeProfitPercent}%`
-          : (state.partialTakeProfitPercent ?? 0) > 0
-            ? `TP1 +${state.partialTakeProfitPercent}% / TP2 +${state.takeProfitPercent}%`
-            : `TP +${state.takeProfitPercent}%`,
+        title: activePos.partialTpTaken
+          ? `TP2 +${activePos.takeProfitPercent}%`
+          : (activePos.partialTakeProfitPercent ?? 0) > 0
+            ? `TP1 +${activePos.partialTakeProfitPercent}% / TP2 +${activePos.takeProfitPercent}%`
+            : `TP +${activePos.takeProfitPercent}%`,
       });
     }
 
@@ -624,25 +669,7 @@ export function LiveCandlestickChart({
         });
       }
     }
-  }, [
-    state.inPosition,
-    state.symbol,
-    state.entryPrice,
-    state.positionSide,
-    state.stopLossPercent,
-    state.partialTakeProfitPercent,
-    state.partialTpTaken,
-    state.takeProfitPercent,
-    state.trailingStopEnabled,
-    state.trailingArmed,
-    state.profitLockTier,
-    state.trailingActivationPercent,
-    state.trailingCallbackPercent,
-    state.feePercentPerSide,
-    state.highestPrice,
-    state.lowestPrice,
-    symbol,
-  ]);
+  }, [activePos, state.feePercentPerSide]);
 
   const latestCandle = dedupedCandles.length > 0 ? dedupedCandles[dedupedCandles.length - 1] : null;
   const activeDisplay = hovered ?? (latestCandle

@@ -38,6 +38,7 @@ export interface LiveKlineEvent {
 export class MarketStream extends EventEmitter {
   private ws: WebSocket | null = null;
   private symbol = 'BTCUSDT';
+  private extraSymbols: string[] = [];
   private timeframe: CandleTimeframe = '5m';
   private marketType: MarketType = 'FUTURES';
   private executionMode: ExecutionMode = 'TESTNET';
@@ -50,6 +51,8 @@ export class MarketStream extends EventEmitter {
   private lastTickAt: number | null = null;
   private lastPacketAt = 0;
   private latestFormingCandle: KlineCandle | null = null;
+  private currentConnKey = '';
+  private pricesBySymbol = new Map<string, { price: number; at: number }>();
 
   private getWsHosts(): string[] {
     if (this.marketType === 'FUTURES') {
@@ -58,14 +61,26 @@ export class MarketStream extends EventEmitter {
     return SPOT_WS_HOSTS;
   }
 
+  private normalizeExtras(focusSymbol: string, extras: string[] = []): string[] {
+    return Array.from(
+      new Set(
+        extras
+          .map((s) => s.trim().toUpperCase())
+          .filter((s) => /^[A-Z0-9]{4,20}$/.test(s) && s !== focusSymbol)
+      )
+    ).sort();
+  }
+
   start(
     symbol: string,
     timeframe: CandleTimeframe,
     marketType: MarketType = 'FUTURES',
-    executionMode: ExecutionMode = 'TESTNET'
+    executionMode: ExecutionMode = 'TESTNET',
+    extraSymbols: string[] = []
   ): void {
     this.stopped = false;
     this.symbol = symbol.trim().toUpperCase();
+    this.extraSymbols = this.normalizeExtras(this.symbol, extraSymbols);
     this.timeframe = timeframe;
     this.marketType = marketType;
     this.executionMode = executionMode;
@@ -74,29 +89,55 @@ export class MarketStream extends EventEmitter {
     this.connect();
   }
 
+  setExtraSymbols(extraSymbols: string[]): void {
+    const normalized = this.normalizeExtras(this.symbol, extraSymbols);
+    if (
+      normalized.length === this.extraSymbols.length &&
+      normalized.every((s, idx) => s === this.extraSymbols[idx])
+    ) {
+      return;
+    }
+    this.extraSymbols = normalized;
+    if (!this.stopped) {
+      this.cleanupSocket();
+      this.connect();
+    }
+  }
+
   reconfigure(
     symbol: string,
     timeframe: CandleTimeframe,
     marketType: MarketType = this.marketType,
-    executionMode: ExecutionMode = this.executionMode
+    executionMode: ExecutionMode = this.executionMode,
+    extraSymbols?: string[]
   ): void {
     const clean = symbol.trim().toUpperCase();
+    const nextExtras = extraSymbols !== undefined ? this.normalizeExtras(clean, extraSymbols) : this.normalizeExtras(clean, this.extraSymbols);
+    const sameExtras =
+      nextExtras.length === this.extraSymbols.length &&
+      nextExtras.every((s, idx) => s === this.extraSymbols[idx]);
+
     if (
       clean === this.symbol &&
       timeframe === this.timeframe &&
       marketType === this.marketType &&
       executionMode === this.executionMode &&
+      sameExtras &&
       this.ws
     ) {
       return;
     }
+    const focusChanged = clean !== this.symbol || timeframe !== this.timeframe || marketType !== this.marketType || executionMode !== this.executionMode;
     this.symbol = clean;
+    this.extraSymbols = nextExtras;
     this.timeframe = timeframe;
     this.marketType = marketType;
     this.executionMode = executionMode;
     this.hostIndex = 0;
-    this.lastPrice = null;
-    this.latestFormingCandle = null;
+    if (focusChanged) {
+      this.lastPrice = this.pricesBySymbol.get(clean)?.price ?? null;
+      this.latestFormingCandle = null;
+    }
     if (!this.stopped) {
       this.cleanupSocket();
       this.connect();
@@ -142,7 +183,11 @@ export class MarketStream extends EventEmitter {
     return this.connected;
   }
 
-  getLastPrice(): number | null {
+  getLastPrice(symbol?: string): number | null {
+    if (symbol) {
+      const clean = symbol.trim().toUpperCase();
+      return this.pricesBySymbol.get(clean)?.price ?? (clean === this.symbol ? this.lastPrice : null);
+    }
     return this.lastPrice;
   }
 
@@ -185,29 +230,39 @@ export class MarketStream extends EventEmitter {
     this.cleanupSocket();
 
     const connSymbol = this.symbol;
+    const connExtras = [...this.extraSymbols];
     const connTimeframe = this.timeframe;
+    const connKey = `${connSymbol}:${connTimeframe}:${this.marketType}:${this.executionMode}:${connExtras.join(',')}`;
+    this.currentConnKey = connKey;
+
     const symLower = connSymbol.toLowerCase();
+    const streams = [
+      `${symLower}@miniTicker`,
+      `${symLower}@kline_${connTimeframe}`,
+      ...connExtras.map((s) => `${s.toLowerCase()}@miniTicker`),
+    ];
     const hosts = this.getWsHosts();
     const host = hosts[this.hostIndex % hosts.length];
-    const url = `${host}/stream?streams=${symLower}@miniTicker/${symLower}@kline_${connTimeframe}`;
+    const url = `${host}/stream?streams=${streams.join('/')}`;
 
     try {
       const ws = new WebSocket(url);
       this.ws = ws;
 
       ws.addEventListener('open', () => {
-        if (this.ws !== ws || connSymbol !== this.symbol) return;
+        if (this.ws !== ws || connKey !== this.currentConnKey) return;
         this.connected = true;
         this.lastPacketAt = Date.now();
         this.emit('status', { connected: true });
+        const trackedLabel = connExtras.length > 0 ? `${connSymbol} + ${connExtras.join(',')}` : connSymbol;
         botLogger.info(
           'SYSTEM',
-          `Live WebSocket connected (${host.replace('wss://', '')} · ${connSymbol} ${connTimeframe} · ${this.marketType} ${this.executionMode})`
+          `Live WebSocket connected (${host.replace('wss://', '')} · ${trackedLabel} ${connTimeframe} · ${this.marketType} ${this.executionMode})`
         );
       });
 
       ws.addEventListener('message', (event) => {
-        if (this.ws !== ws || connSymbol !== this.symbol) return;
+        if (this.ws !== ws || connKey !== this.currentConnKey) return;
         this.lastPacketAt = Date.now();
         try {
           const rawText = typeof event.data === 'string' ? event.data : String(event.data);
@@ -215,17 +270,28 @@ export class MarketStream extends EventEmitter {
           const payload = packet.data;
           if (!payload) return;
 
+          const payloadSym =
+            typeof payload.s === 'string' && payload.s.trim().length > 0
+              ? payload.s.trim().toUpperCase()
+              : connSymbol;
+
           if (payload.e === '24hrMiniTicker') {
             const price = Number(payload.c);
             const eventTime = Number(payload.E) || Date.now();
             if (Number.isFinite(price) && price > 0) {
-              this.lastPrice = price;
-              this.lastTickAt = eventTime;
-              const tick: LiveTickEvent = { symbol: connSymbol, price, eventTime };
+              this.pricesBySymbol.set(payloadSym, { price, at: eventTime });
+              if (payloadSym === this.symbol) {
+                this.lastPrice = price;
+                this.lastTickAt = eventTime;
+              }
+              const tick: LiveTickEvent = { symbol: payloadSym, price, eventTime };
               this.emit('tick', tick);
             }
           } else if (payload.e === 'kline' && payload.k && typeof payload.k === 'object') {
             const k = payload.k as Record<string, unknown>;
+            const kSym =
+              typeof k.s === 'string' && k.s.trim().length > 0 ? k.s.trim().toUpperCase() : payloadSym;
+            if (kSym !== this.symbol) return;
             const candle: KlineCandle = {
               openTime: Number(k.t),
               open: Number(k.o),
@@ -237,11 +303,12 @@ export class MarketStream extends EventEmitter {
             };
             const isClosed = Boolean(k.x);
             if (Number.isFinite(candle.close) && candle.close > 0) {
+              this.pricesBySymbol.set(kSym, { price: candle.close, at: Date.now() });
               this.lastPrice = candle.close;
               this.lastTickAt = Date.now();
               this.latestFormingCandle = isClosed ? null : candle;
               const klineEvent: LiveKlineEvent = {
-                symbol: connSymbol,
+                symbol: kSym,
                 timeframe: connTimeframe,
                 candle,
                 isClosed,

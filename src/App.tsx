@@ -198,15 +198,21 @@ export default function App() {
         headers: { Authorization: `Bearer ${auth.token}` },
       });
       const data = (await res.json()) as {
-        closedTrade?: { positionSide?: string; pnlUsdt?: number } | null;
+        closedTrade?: { symbol?: string; positionSide?: string; pnlUsdt?: number } | null;
+        closedTrades?: Array<{ symbol?: string; positionSide?: string; pnlUsdt?: number }>;
         error?: string;
       };
       if (!res.ok) {
         setStatusError(data.error || 'Failed to stop bot');
+      } else if (data.closedTrades && data.closedTrades.length > 1) {
+        const net = data.closedTrades.reduce((acc, t) => acc + Number(t.pnlUsdt ?? 0), 0);
+        setActionBanner(
+          `Bot stopped and closed ${data.closedTrades.length} positions (${net >= 0 ? '+' : ''}${net.toFixed(3)} USDT net).`
+        );
       } else if (data.closedTrade) {
         const pnl = Number(data.closedTrade.pnlUsdt ?? 0);
         setActionBanner(
-          `Bot stopped and closed ${data.closedTrade.positionSide || 'open'} position (${pnl >= 0 ? '+' : ''}${pnl.toFixed(3)} USDT net).`
+          `Bot stopped and closed ${data.closedTrade.symbol || ''} ${data.closedTrade.positionSide || 'open'} position (${pnl >= 0 ? '+' : ''}${pnl.toFixed(3)} USDT net).`
         );
       } else {
         setActionBanner('Bot stopped cleanly. No open position.');
@@ -334,19 +340,34 @@ export default function App() {
     }
   }
 
-  async function handleManualClose() {
+  async function handleManualClose(symbol?: string, closeAll = false) {
     if (!auth.token) {
       return;
     }
     setActionLoading(true);
+    setStatusError(null);
     try {
       const res = await fetch('/api/close-position', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${auth.token}` },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${auth.token}`,
+        },
+        body: JSON.stringify({ symbol, closeAll }),
       });
+      const data = (await res.json()) as {
+        trade?: { symbol?: string; pnlUsdt?: number };
+        error?: string;
+      };
       if (!res.ok) {
-        const data = (await res.json()) as { error?: string };
         setStatusError(data.error || 'Failed to close position');
+      } else if (closeAll) {
+        setActionBanner('Closed all active open positions at market price.');
+      } else if (data.trade) {
+        const pnl = Number(data.trade.pnlUsdt ?? 0);
+        setActionBanner(
+          `Closed ${data.trade.symbol || symbol || 'open'} position (${pnl >= 0 ? '+' : ''}${pnl.toFixed(3)} USDT net).`
+        );
       }
       await fetchStatus();
     } finally {
@@ -363,6 +384,7 @@ export default function App() {
     newsEventTradingEnabled?: boolean;
     watchlistSymbols?: string[];
     maxDailyLossUsdt?: number;
+    maxOpenPositions?: number;
   }) {
     if (!auth.token) {
       return;
@@ -387,6 +409,7 @@ export default function App() {
           autoRotateCoins?: boolean;
           newsEventTradingEnabled?: boolean;
           maxDailyLossUsdt?: number;
+          maxOpenPositions?: number;
         };
         error?: string;
       };
@@ -397,8 +420,12 @@ export default function App() {
           data.state.maxDailyLossUsdt !== undefined
             ? ` · Daily Loss Max $${Number(data.state.maxDailyLossUsdt).toFixed(2)}`
             : '';
+        const maxOpenLabel =
+          data.state.maxOpenPositions !== undefined
+            ? ` · Max ${data.state.maxOpenPositions} Open`
+            : '';
         setActionBanner(
-          `${data.state.symbol} (${data.state.timeframe}) · ${data.state.quoteAmountUsdt} USDT margin · ${data.state.leverage}x (${(data.state.quoteAmountUsdt * data.state.leverage).toFixed(2)} USDT order)${dailyCapLabel} · Auto-Rotate ${data.state.autoRotateCoins ? 'ON' : 'OFF'} · News/Event ${data.state.newsEventTradingEnabled !== false ? 'ON' : 'OFF'}`
+          `${data.state.symbol} (${data.state.timeframe}) · ${data.state.quoteAmountUsdt} USDT margin · ${data.state.leverage}x (${(data.state.quoteAmountUsdt * data.state.leverage).toFixed(2)} USDT order)${dailyCapLabel}${maxOpenLabel} · Auto-Rotate ${data.state.autoRotateCoins ? 'ON' : 'OFF'} · News/Event ${data.state.newsEventTradingEnabled !== false ? 'ON' : 'OFF'}`
         );
       }
       await fetchStatus();
@@ -483,13 +510,16 @@ export default function App() {
                 {status.environment.executionMode} · {status.state.symbol}
               </div>
               <div className="font-mono tabular-nums">
-                {!status.state.botRunning
-                  ? 'Status: Stopped'
-                  : status.state.paused
-                    ? 'Status: Paused'
-                    : status.state.inPosition
-                      ? `Status: ${status.state.positionSide || 'LONG'} Open`
-                      : 'Status: Autonomous'}
+                {(() => {
+                  const openList = status.state.openPositions ?? [];
+                  const openCount = openList.length > 0 ? openList.length : status.state.inPosition ? 1 : 0;
+                  const maxOpen = status.state.maxOpenPositions ?? 3;
+                  if (!status.state.botRunning) return 'Status: Stopped';
+                  if (status.state.paused) return 'Status: Paused';
+                  if (openCount > 1) return `Status: ${openCount}/${maxOpen} Open`;
+                  if (openCount === 1) return `Status: ${openList[0]?.positionSide || status.state.positionSide || 'LONG'} Open`;
+                  return 'Status: Autonomous';
+                })()}
               </div>
               <div className="font-mono text-[11px] text-emerald-700 dark:text-emerald-400">
                 {status.market.streamConnected ? 'WS Feed: 0ms Live' : 'WS Feed: Syncing'}
