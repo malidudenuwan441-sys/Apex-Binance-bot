@@ -85,8 +85,10 @@ export class TradingEngine extends EventEmitter {
   private lastLiveEntryCandleCloseTime: number | null = null;
   private lastWatchlistScanAt = 0;
   private lastEventSpikeScanAt = 0;
+  private lastSubTfScanAt = 0;
   private lastFocusSwitchAt = 0;
   private lastClosedAtBySymbol = new Map<string, { atMs: number; side: PositionSide; pnlUsdt: number }>();
+  private lastSubTfEntryKeyBySymbol = new Map<string, number>();
   private postCloseScanTimer: ReturnType<typeof setTimeout> | null = null;
   private isShuttingDown = false;
 
@@ -1179,6 +1181,13 @@ export class TradingEngine extends EventEmitter {
           if (
             this.hasOpenCapacity() &&
             this.state.cooldownCandlesRemaining === 0 &&
+            (timeframe === '30m' || timeframe === '1h' || timeframe === '4h')
+          ) {
+            await this.tryHigherTfSubConfirmation(timeframe, snapshot);
+          }
+          if (
+            this.hasOpenCapacity() &&
+            this.state.cooldownCandlesRemaining === 0 &&
             this.state.newsEventTradingEnabled !== false
           ) {
             await this.tryEventSpikeEntry(timeframe, false);
@@ -1237,6 +1246,12 @@ export class TradingEngine extends EventEmitter {
         // Concurrent multi-coin scan: hunt other trending coins even while 1+ positions are already open!
         if (this.hasOpenCapacity()) {
           const rotated = await this.tryRotateWatchlist(timeframe, false, false, !this.state.inPosition);
+          if (
+            this.hasOpenCapacity() &&
+            (timeframe === '30m' || timeframe === '1h' || timeframe === '4h')
+          ) {
+            await this.tryHigherTfSubConfirmation(timeframe, snapshot);
+          }
           if (this.hasOpenCapacity() && this.state.newsEventTradingEnabled !== false) {
             await this.tryEventSpikeEntry(timeframe, false);
           }
@@ -1473,6 +1488,133 @@ export class TradingEngine extends EventEmitter {
     }
 
     return false;
+  }
+
+  private async tryHigherTfSubConfirmation(
+    timeframe: CandleTimeframe,
+    focusSnap?: IndicatorSnapshot | null,
+    forceScan = false
+  ): Promise<boolean> {
+    if (
+      (timeframe !== '30m' && timeframe !== '1h' && timeframe !== '4h') ||
+      !this.hasOpenCapacity() ||
+      !this.state.botRunning ||
+      this.state.paused ||
+      this.state.cooldownCandlesRemaining > 0
+    ) {
+      return false;
+    }
+
+    if (!forceScan && Date.now() - this.lastSubTfScanAt < 20_000) {
+      return false;
+    }
+    this.lastSubTfScanAt = Date.now();
+
+    const orderBudget =
+      this.state.quoteAmountUsdt * (this.state.marketType === 'FUTURES' ? Math.max(1, this.state.leverage) : 1);
+    const candidatePool = (
+      this.state.autoRotateCoins
+        ? Array.from(new Set([this.state.symbol, ...(this.state.watchlistSymbols || [])]))
+        : [this.state.symbol]
+    )
+      .filter((s) => !this.hasOpenPosition(s))
+      .slice(0, 6);
+
+    let openedAny = false;
+    for (const candidate of candidatePool) {
+      if (!this.hasOpenCapacity() || this.state.paused || !this.state.botRunning) {
+        break;
+      }
+      const filters = await binanceClient.getSymbolFilters(candidate, this.state.marketType).catch(() => null);
+      if (!filters || orderBudget < Number(filters.minNotional) * 0.95) {
+        continue;
+      }
+
+      const parentSnap =
+        candidate === this.state.symbol && focusSnap
+          ? focusSnap
+          : await this.fetchAndEvaluateSnapshot(candidate, timeframe).catch(() => null);
+      if (!parentSnap || parentSnap.error || parentSnap.regime === 'LOW_VOLATILITY') {
+        continue;
+      }
+
+      const parentBull =
+        parentSnap.macroTrend === 'BULLISH' &&
+        parentSnap.regime === 'TRENDING_UP' &&
+        (parentSnap.adx ?? 0) >= 20 &&
+        (parentSnap.signalScore ?? 0) >= 74 &&
+        parentSnap.formingZone !== 'RED';
+      const parentBear =
+        parentSnap.macroTrend === 'BEARISH' &&
+        parentSnap.regime === 'TRENDING_DOWN' &&
+        (parentSnap.adx ?? 0) >= 20 &&
+        (parentSnap.signalScore ?? 0) >= 74 &&
+        parentSnap.formingZone !== 'GREEN';
+
+      if (!parentBull && !parentBear) {
+        continue;
+      }
+
+      const snap15m = await this.fetchAndEvaluateSnapshot(candidate, '15m').catch(() => null);
+      if (!snap15m || snap15m.error || snap15m.regime === 'LOW_VOLATILITY' || snap15m.atrPercent > 1.65) {
+        continue;
+      }
+
+      const sig15 = snap15m.pendingSignal ?? snap15m.liveSignal;
+      if (!sig15 || (sig15 === 'SELL' && this.state.marketType === 'SPOT')) {
+        continue;
+      }
+      if ((sig15 === 'BUY' && !parentBull) || (sig15 === 'SELL' && !parentBear)) {
+        continue;
+      }
+      if ((snap15m.signalScore ?? 0) < 78) {
+        continue;
+      }
+
+      const candleKey = snap15m.pendingSignal
+        ? snap15m.lastCandleCloseTime
+        : (snap15m.formingCloseTime ?? snap15m.lastCandleCloseTime);
+      if (this.lastSubTfEntryKeyBySymbol.get(candidate) === candleKey) {
+        continue;
+      }
+
+      const side: PositionSide = sig15 === 'BUY' ? 'LONG' : 'SHORT';
+      const parentRisk = parentSnap.autoRisk;
+      const risk15m = snap15m.autoRisk;
+      const blendedAutoRisk =
+        risk15m && parentRisk
+          ? {
+              ...risk15m,
+              stopLossPercent: Number(
+                Math.max(
+                  risk15m.stopLossPercent,
+                  Math.min(parentRisk.stopLossPercent, risk15m.stopLossPercent * 1.25)
+                ).toFixed(2)
+              ),
+            }
+          : risk15m ?? parentRisk;
+      const blendedSnap: IndicatorSnapshot = blendedAutoRisk
+        ? { ...snap15m, autoRisk: blendedAutoRisk }
+        : snap15m;
+
+      const guardBlock = await this.checkEntryGuards(side, candidate, `AUTO_MTF_15m_${timeframe}`, blendedSnap);
+      if (guardBlock) {
+        continue;
+      }
+
+      botLogger.info(
+        'SYSTEM',
+        `[MTF 15m->${timeframe}] ${sig15} ${candidate} aligned (${timeframe} Score=${parentSnap.signalScore}/100 ADX=${(parentSnap.adx ?? 0).toFixed(0)}, 15m Score=${snap15m.signalScore}/100): ${snap15m.decisionNote}`
+      );
+      const res = await this.processSignalLocked(sig15, candidate, `AUTO_MTF_15m_${timeframe}`, blendedSnap);
+      if (res.status === 'executed') {
+        this.lastSubTfEntryKeyBySymbol.set(candidate, candleKey);
+        openedAny = true;
+        this.syncStreamSymbols();
+      }
+    }
+
+    return openedAny;
   }
 
   private computeRecent1hRangePct(snap: IndicatorSnapshot | null | undefined): number {

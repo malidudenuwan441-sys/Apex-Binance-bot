@@ -851,12 +851,19 @@ function evaluateCandleEntryAt(params: {
     prevCandle.close < prevCandle.open ||
     (prev2Candle !== undefined && prev2Candle.close < prev2Candle.open) ||
     (prevIsPauseDoji && adx.adx >= 18 && bar.zone === 'GREEN' && bodyRatio >= 0.6 && volumeRatio >= 1.15);
-  const bullTrendRsiMax = 62;
+  const isMidTf = timeframe === '15m' || timeframe === '30m';
+  const bullTrendRsiMax =
+    adx.adx >= 24 && macroTrend === 'BULLISH' && aboveEma200 ? (isMidTf ? 70 : 66) : 62;
   const bearTrendRsiMin = isFastContinuationTf ? (adx.adx >= 20 ? 31 : 35) : 33;
+  const highTfLongAligned =
+    isFastContinuationTf || (aboveEma200 && atrPercent <= maxHighTfReclaimAtr);
+  const bullContZoneOk =
+    bar.zone === 'GREEN' ||
+    (isMidTf && bar.zone === 'GREY' && adx.adx >= 26 && bodyRatio >= 0.56 && volumeRatio >= 1.05);
 
   if (!rawSignal) {
     if (
-      isFastContinuationTf &&
+      highTfLongAligned &&
       notBlowOffVol &&
       !recentBlowOffBull &&
       macroTrend === 'BULLISH' &&
@@ -871,7 +878,7 @@ function evaluateCandleEntryAt(params: {
       lastCandle.close > emaFast &&
       cleanBullCandle &&
       bodyRatio >= 0.48 &&
-      bar.zone === 'GREEN' &&
+      bullContZoneOk &&
       adx.adx >= 18 &&
       adxRising &&
       adx.diPlus > adx.diMinus &&
@@ -880,7 +887,7 @@ function evaluateCandleEntryAt(params: {
       rsi <= bullTrendRsiMax
     ) {
       if (!hasLongRoom) {
-        blockReason = `Blocked EMA9 Dip Bounce BUY near resistance ($${resistance?.toFixed(2)})`;
+        blockReason = `Blocked EMA9 Dip Bounce BUY near resistance ($${resistance?.toFixed(4)})`;
       } else {
         rawSignal = 'BUY';
         setupLabel = 'EMA9 Trend Pullback LONG';
@@ -909,26 +916,27 @@ function evaluateCandleEntryAt(params: {
       rsi <= 56
     ) {
       if (!hasShortRoom) {
-        blockReason = `Blocked EMA9 Dip Bounce SELL near support ($${support?.toFixed(2)})`;
+        blockReason = `Blocked EMA9 Dip Bounce SELL near support ($${support?.toFixed(4)})`;
       } else {
         rawSignal = 'SELL';
         setupLabel = 'EMA9 Trend Pullback SHORT';
       }
     } else if (
-      isFastContinuationTf &&
+      highTfLongAligned &&
       notBlowOffVol &&
       !recentBlowOffBull &&
       macroTrend === 'BULLISH' &&
       Number.isFinite(emaQuick) &&
       Number.isFinite(emaFast) &&
+      (isFastContinuationTf || (Number.isFinite(emaSlow) && lastCandle.close > emaSlow)) &&
       prevCandle.close < prevCandle.open &&
       lastCandle.close > lastCandle.open &&
       lastCandle.close >= prevCandle.open * 0.9998 &&
       lastCandle.close > emaQuick &&
       lastCandle.close > emaFast &&
-      Math.abs(distPct) < atrPercent * 1.35 &&
+      Math.abs(distPct) < atrPercent * 1.45 &&
       bodyRatio >= 0.45 &&
-      bar.zone === 'GREEN' &&
+      bullContZoneOk &&
       adx.adx >= 18 &&
       adx.diPlus >= adx.diMinus * 0.95 &&
       volumeRatio >= 0.95 &&
@@ -936,7 +944,7 @@ function evaluateCandleEntryAt(params: {
       rsi <= bullTrendRsiMax
     ) {
       if (!hasLongRoom) {
-        blockReason = `Blocked EMA9 Engulfing BUY near resistance ($${resistance?.toFixed(2)})`;
+        blockReason = `Blocked EMA9 Engulfing BUY near resistance ($${resistance?.toFixed(4)})`;
       } else {
         rawSignal = 'BUY';
         setupLabel = 'EMA9 Engulfing Reclaim LONG';
@@ -950,7 +958,18 @@ function evaluateCandleEntryAt(params: {
   const isStructureReclaim = Boolean(setupLabel && setupLabel.startsWith('EMA20 Structure'));
   const isSnapBack = Boolean(setupLabel && setupLabel.includes('Snap-Back'));
   const isBlowOffReversal = setupLabel === 'Blow-Off Top Reversal SHORT';
-  if (rawSignal && !isStructureReclaim && !isBlowOffReversal && distSlowPct > Math.max(0.7, atrPercent * 2.8)) {
+  const isEma9TightPullback =
+    Boolean(setupLabel && (setupLabel.includes('Pullback') || setupLabel.includes('Engulfing'))) &&
+    Number.isFinite(emaQuick) &&
+    lastCandle.low <= emaQuick * 1.005 &&
+    Math.abs(distPct) <= Math.max(0.55, atrPercent * 2.0);
+  if (
+    rawSignal &&
+    !isStructureReclaim &&
+    !isBlowOffReversal &&
+    !isEma9TightPullback &&
+    distSlowPct > Math.max(0.7, atrPercent * 2.8)
+  ) {
     return {
       signal: null,
       score: 0,
@@ -1594,13 +1613,19 @@ export function evaluateBillWilliamsSignals(
     const liveRsiSeries = computeRsiSeries([...closes, lastRaw.close], 14);
     const liveRsi = liveRsiSeries[liveRsiSeries.length - 1] ?? rsi;
 
+    const isLiveTightPullback =
+      Number.isFinite(emaQuick) &&
+      lastRaw.low <= emaQuick * 1.005 &&
+      lastRaw.high >= emaQuick * 0.995 &&
+      liveDistFastPct <= Math.max(0.55, atrPercent * 2.0);
+
     if (
       atrPercent >= minTradableAtr &&
       elapsedMs >= minLiveElapsedMs &&
       liveBodyPct >= minLiveBodyPct &&
       liveBodyRatio >= 0.45 &&
       liveDistFastPct <= Math.max(0.4, atrPercent * 1.4) &&
-      liveDistSlowPct <= Math.max(0.7, atrPercent * 2.8) &&
+      (isLiveTightPullback || liveDistSlowPct <= Math.max(0.7, atrPercent * 2.8)) &&
       liveNotBlowOff &&
       adxPoint.adx >= 20 &&
       adxNotCollapsing &&
@@ -1622,7 +1647,7 @@ export function evaluateBillWilliamsSignals(
         (!Number.isFinite(ema200) || lastRaw.close <= ema200);
 
       const isLiveDipLong =
-        isFastLiveTf &&
+        (isFastLiveTf || (!Number.isFinite(ema200) || lastRaw.close >= ema200)) &&
         Number.isFinite(emaQuick) &&
         Number.isFinite(emaFast) &&
         Number.isFinite(emaSlow) &&
@@ -1631,7 +1656,7 @@ export function evaluateBillWilliamsSignals(
         lastCandle.close < lastCandle.open &&
         lastRaw.low <= emaQuick * 1.0025;
       const isLiveDipShort =
-        isFastLiveTf &&
+        (isFastLiveTf || (!Number.isFinite(ema200) || lastRaw.close <= ema200)) &&
         Number.isFinite(emaQuick) &&
         Number.isFinite(emaFast) &&
         Number.isFinite(emaSlow) &&
@@ -1639,6 +1664,7 @@ export function evaluateBillWilliamsSignals(
         emaFast <= emaSlow &&
         lastCandle.close > lastCandle.open &&
         lastRaw.high >= emaQuick * 0.9975;
+      const liveBullRsiCap = adxPoint.adx >= 24 && macroTrend === 'BULLISH' ? 68 : 62;
 
       if (
         macroTrend === 'BULLISH' &&
@@ -1648,11 +1674,11 @@ export function evaluateBillWilliamsSignals(
         formingZone === 'GREEN' &&
         lastRaw.close > emaQuick &&
         lastRaw.close > emaFast &&
-        (!Number.isFinite(vwap) || vwap <= 0 || lastRaw.close >= vwap * 0.9988) &&
+        (!isFastLiveTf || !Number.isFinite(vwap) || vwap <= 0 || lastRaw.close >= vwap * 0.9988) &&
         liveUpperWick <= liveBodyAbs * 0.42 &&
-        rsi <= 60 &&
+        rsi <= liveBullRsiCap &&
         liveRsi >= 45 &&
-        liveRsi <= 60 &&
+        liveRsi <= liveBullRsiCap &&
         projectedVolRatio >= (isLiveDipLong ? 0.92 : 1.05) &&
         (resistanceLevel === null ||
           lastRaw.close >= resistanceLevel ||
@@ -1723,6 +1749,11 @@ export function evaluateBillWilliamsSignals(
   }
 
   // Build candlestick series (last 90 closed candles + live forming candle)
+  const roundPx = (val: number) => {
+    const abs = Math.abs(val);
+    const dec = abs < 0.01 ? 7 : abs < 0.1 ? 6 : abs < 1 ? 5 : 4;
+    return Number(val.toFixed(dec));
+  };
   const chartCandles: ChartCandle[] = [];
   const startIdx = Math.max(0, closedKlines.length - 90);
   for (let i = startIdx; i < closedKlines.length; i++) {
@@ -1735,8 +1766,8 @@ export function evaluateBillWilliamsSignals(
       high: k.high,
       low: k.low,
       close: k.close,
-      emaFast: Number.isFinite(ef) ? Number(ef.toFixed(4)) : undefined,
-      emaSlow: Number.isFinite(es) ? Number(es.toFixed(4)) : undefined,
+      emaFast: Number.isFinite(ef) ? roundPx(ef) : undefined,
+      emaSlow: Number.isFinite(es) ? roundPx(es) : undefined,
     });
   }
   if (lastRaw && lastRaw.closeTime > nowMs) {
@@ -1746,10 +1777,10 @@ export function evaluateBillWilliamsSignals(
       const kFast = 2 / 21;
       const kSlow = 2 / 51;
       const formingEmaFast = Number.isFinite(emaFast)
-        ? Number((lastRaw.close * kFast + emaFast * (1 - kFast)).toFixed(4))
+        ? roundPx(lastRaw.close * kFast + emaFast * (1 - kFast))
         : undefined;
       const formingEmaSlow = Number.isFinite(emaSlow)
-        ? Number((lastRaw.close * kSlow + emaSlow * (1 - kSlow)).toFixed(4))
+        ? roundPx(lastRaw.close * kSlow + emaSlow * (1 - kSlow))
         : undefined;
       chartCandles.push({
         time: formingOpenSec,
