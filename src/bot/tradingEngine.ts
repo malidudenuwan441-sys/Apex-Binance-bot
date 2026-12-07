@@ -1073,7 +1073,7 @@ export class TradingEngine extends EventEmitter {
     const adverseZone =
       (side === 'LONG' && snapshot.currentZone === 'RED') ||
       (side === 'SHORT' && snapshot.currentZone === 'GREEN');
-    const adverseProfitLock = netPct > 0.55 && adverseZone;
+    const adverseProfitLock = netPct > Math.max(0.60, pos.stopLossPercent * 0.85) && adverseZone;
 
     const tfMinutes: Record<CandleTimeframe, number> = {
       '1m': 1,
@@ -1638,7 +1638,9 @@ export class TradingEngine extends EventEmitter {
       if (!snap || snap.error || snap.regime === 'LOW_VOLATILITY') {
         continue;
       }
-      if (snap.atrPercent > 0.72 && (timeframe === '1m' || timeframe === '3m' || timeframe === '5m')) {
+      const isFastTf = timeframe === '1m' || timeframe === '3m' || timeframe === '5m';
+      const maxTfSpikeAtr = isFastTf ? 0.72 : timeframe === '15m' || timeframe === '30m' ? 1.65 : 2.5;
+      if (snap.atrPercent > maxTfSpikeAtr) {
         continue;
       }
       const hist = snap.historicalStats;
@@ -1666,7 +1668,7 @@ export class TradingEngine extends EventEmitter {
       if (!isCatalyst && distSlowPct > Math.max(0.75, snap.atrPercent * 2.8)) {
         continue;
       }
-      if (!isCatalyst && (snap.signalScore ?? 0) < 70) {
+      if ((!isCatalyst || !isFastTf) && (snap.signalScore ?? 0) < (isFastTf ? 70 : 72)) {
         continue;
       }
       const minRoomPct = Math.max(0.28, snap.atrPercent * 0.65);
@@ -1674,9 +1676,10 @@ export class TradingEngine extends EventEmitter {
         if (!isCatalyst && (snap.rsi < 45 || snap.rsi > 60)) continue;
         if (!isCatalyst && snap.currentZone === 'RED') continue;
         if (snap.macroTrend === 'BEARISH') continue;
-        if (!isCatalyst && (snap.macroTrend !== 'BULLISH' || snap.regime !== 'TRENDING_UP')) continue;
+        if ((!isCatalyst || !isFastTf) && snap.macroTrend !== 'BULLISH') continue;
+        if (!isCatalyst && snap.regime !== 'TRENDING_UP') continue;
         if (!(spotRef > snap.emaFast && snap.emaFast >= snap.emaSlow)) continue;
-        if (!isCatalyst && snap.vwap && snap.vwap > 0 && spotRef < snap.vwap * 0.9988) continue;
+        if (!isCatalyst && isFastTf && snap.vwap && snap.vwap > 0 && spotRef < snap.vwap * 0.9988) continue;
         if (isCatalyst ? snap.formingZone === 'RED' : snap.formingZone !== 'GREEN') continue;
         const roomUp =
           snap.resistanceLevel !== null && snap.resistanceLevel !== undefined && spotRef > 0
@@ -1687,9 +1690,10 @@ export class TradingEngine extends EventEmitter {
         if (!isCatalyst && (snap.rsi < 38 || snap.rsi > 56)) continue;
         if (!isCatalyst && snap.currentZone === 'GREEN') continue;
         if (snap.macroTrend === 'BULLISH') continue;
-        if (!isCatalyst && (snap.macroTrend !== 'BEARISH' || snap.regime !== 'TRENDING_DOWN')) continue;
+        if ((!isCatalyst || !isFastTf) && snap.macroTrend !== 'BEARISH') continue;
+        if (!isCatalyst && snap.regime !== 'TRENDING_DOWN') continue;
         if (!(spotRef < snap.emaFast && snap.emaFast <= snap.emaSlow)) continue;
-        if (!isCatalyst && snap.vwap && snap.vwap > 0 && spotRef > snap.vwap * 1.0012) continue;
+        if (!isCatalyst && isFastTf && snap.vwap && snap.vwap > 0 && spotRef > snap.vwap * 1.0012) continue;
         if (isCatalyst ? snap.formingZone === 'GREEN' : snap.formingZone !== 'RED') continue;
         const roomDown =
           snap.supportLevel !== null && snap.supportLevel !== undefined && spotRef > 0
@@ -2112,15 +2116,6 @@ export class TradingEngine extends EventEmitter {
       return { status: 'ignored', reason: 'RISK_GUARD_BLOCKED', action: orderSide, symbol: requestedSymbol, state: this.getState() };
     }
 
-    if (!this.state.paperDryRun) {
-      const wallet = await binanceClient.getWalletBalance(this.state.marketType, false).catch(() => null);
-      if (wallet && !wallet.error && wallet.availableBalance > 0 && wallet.availableBalance < this.state.quoteAmountUsdt * 1.05) {
-        const msg = `Insufficient free margin ($${wallet.availableBalance.toFixed(2)} < $${this.state.quoteAmountUsdt.toFixed(2)}) for ${requestedSymbol}`;
-        botLogger.warn('STATE', msg);
-        return { status: 'ignored', reason: 'INSUFFICIENT_BALANCE', action: orderSide, symbol: requestedSymbol, state: this.getState() };
-      }
-    }
-
     const modeLabel = binanceClient.getExecutionMode(this.state.paperDryRun, this.state.marketType);
     const riskProfile = activeSnap?.autoRisk ?? {
       stopLossPercent: this.state.stopLossPercent,
@@ -2130,9 +2125,51 @@ export class TradingEngine extends EventEmitter {
       trailingCallbackPercent: this.state.trailingCallbackPercent,
     };
 
+    let effectiveMarginUsdt = this.state.quoteAmountUsdt;
+    let riskSizedNote = '';
+    if (this.state.marketType === 'FUTURES') {
+      const configuredMargin = this.state.quoteAmountUsdt;
+      const leverageMult = Math.max(1, this.state.leverage || 1);
+      const configuredNotional = configuredMargin * leverageMult;
+      const slRiskPct = riskProfile.stopLossPercent + this.state.feePercentPerSide * 2;
+      const maxDaily = this.state.maxDailyLossUsdt ?? 0;
+      const maxLossBudgetUsdt = Math.max(
+        0.55,
+        Math.min(configuredMargin * 0.11, maxDaily > 0 ? maxDaily * 0.22 : Infinity)
+      );
+      const safeNotionalUsdt = slRiskPct > 0 ? maxLossBudgetUsdt / (slRiskPct / 100) : configuredNotional;
+      if (safeNotionalUsdt < configuredNotional) {
+        const symbolFilters = await binanceClient
+          .getSymbolFilters(requestedSymbol, 'FUTURES')
+          .catch(() => null);
+        const minNotionalForPair = symbolFilters
+          ? Math.max(5, Number(symbolFilters.minNotional) || 5)
+          : requestedSymbol === 'BTCUSDT'
+            ? 50
+            : requestedSymbol === 'ETHUSDT'
+              ? 20
+              : 5;
+        const targetNotional = Math.min(
+          configuredNotional,
+          Math.max(safeNotionalUsdt, minNotionalForPair * 1.05)
+        );
+        effectiveMarginUsdt = Number((targetNotional / leverageMult).toFixed(4));
+        riskSizedNote = ` [Risk-Sized margin $${effectiveMarginUsdt.toFixed(2)}/$${configuredMargin.toFixed(2)}]`;
+      }
+    }
+
+    if (!this.state.paperDryRun) {
+      const wallet = await binanceClient.getWalletBalance(this.state.marketType, false).catch(() => null);
+      if (wallet && !wallet.error && wallet.availableBalance > 0 && wallet.availableBalance < effectiveMarginUsdt * 1.05) {
+        const msg = `Insufficient free margin ($${wallet.availableBalance.toFixed(2)} < $${effectiveMarginUsdt.toFixed(2)}) for ${requestedSymbol}`;
+        botLogger.warn('STATE', msg);
+        return { status: 'ignored', reason: 'INSUFFICIENT_BALANCE', action: orderSide, symbol: requestedSymbol, state: this.getState() };
+      }
+    }
+
     botLogger.info(
       'ORDER',
-      `[${sourceLabel}] Opening ${this.state.marketType} ${side} (${orderSide}) ${requestedSymbol} [Slot ${this.getOpenPositions().length + 1}/${this.getMaxOpenPositions()}] for ${this.state.quoteAmountUsdt} USDT (${this.state.leverage}x, ${modeLabel}) [Auto SL=${riskProfile.stopLossPercent}%, TP=${riskProfile.takeProfitPercent}%, Trail=${riskProfile.trailingActivationPercent}%/${riskProfile.trailingCallbackPercent}%]`
+      `[${sourceLabel}] Opening ${this.state.marketType} ${side} (${orderSide}) ${requestedSymbol} [Slot ${this.getOpenPositions().length + 1}/${this.getMaxOpenPositions()}] for ${effectiveMarginUsdt} USDT (${this.state.leverage}x, ${modeLabel}) [Auto SL=${riskProfile.stopLossPercent}%, TP=${riskProfile.takeProfitPercent}%, Trail=${riskProfile.trailingActivationPercent}%/${riskProfile.trailingCallbackPercent}%]${riskSizedNote}`
     );
 
     if (this.state.marketType === 'FUTURES' && !this.state.paperDryRun) {
@@ -2159,11 +2196,11 @@ export class TradingEngine extends EventEmitter {
         ? await binanceClient.placeFuturesOpenOrder(
             requestedSymbol,
             orderSide,
-            this.state.quoteAmountUsdt,
+            effectiveMarginUsdt,
             this.state.leverage,
             this.state.paperDryRun
           )
-        : await binanceClient.placeMarketBuy(requestedSymbol, this.state.quoteAmountUsdt, this.state.paperDryRun);
+        : await binanceClient.placeMarketBuy(requestedSymbol, effectiveMarginUsdt, this.state.paperDryRun);
     binanceClient.invalidateWalletCache();
 
     let actualQty = order.sellableQty;
@@ -2306,19 +2343,112 @@ export class TradingEngine extends EventEmitter {
             ? ((pos.entryPrice - prevPeakPrice) / pos.entryPrice) * 100
             : ((prevPeakPrice - pos.entryPrice) / pos.entryPrice) * 100
           : 0;
-      const breakevenShieldArmed = !pos.partialTpTaken && peakGainBefore >= 0.45;
-      const effectiveStopLossPct = breakevenShieldArmed ? -0.02 : pos.stopLossPercent;
+      const prevTier = pos.profitLockTier ?? (pos.trailingArmed ? 1 : 0);
+      const peakPrice = side === 'SHORT' ? lowestPrice : highestPrice;
+      const lock =
+        pos.trailingStopEnabled && pos.entryPrice > 0
+          ? computeProfitLock({
+              side,
+              entryPrice: pos.entryPrice,
+              peakPrice,
+              currentTier: prevTier,
+              stopLossPercent: pos.stopLossPercent,
+              trailingActivationPercent: pos.trailingActivationPercent,
+              trailingCallbackPercent: pos.trailingCallbackPercent,
+              feePercentPerSide: this.state.feePercentPerSide,
+            })
+          : null;
+
+      if (lock && lock.tier > prevTier) {
+        pos.profitLockTier = lock.tier;
+        pos.trailingArmed = true;
+        this.syncLegacyPositionFields(true);
+        const lockedStr = lock.lockedGainPct !== null ? `+${lock.lockedGainPct.toFixed(2)}%` : 'fee-safe';
+        const priceStr = lock.lockPrice !== null ? lock.lockPrice.toFixed(4) : '—';
+        botLogger.info(
+          'TAKEPROFIT',
+          `Profit Lock ${lock.tier}/4 armed for ${side} ${pos.symbol} (+${lock.peakGainPct.toFixed(2)}% peak -> floor ${lockedStr} @ ${priceStr})`
+        );
+        this.emitChange();
+      }
+
+      const beFloorPct = Math.max(0.18, this.state.feePercentPerSide * 2 + 0.08);
+      const breakevenPrice =
+        side === 'SHORT'
+          ? pos.entryPrice * (1 - beFloorPct / 100)
+          : pos.entryPrice * (1 + beFloorPct / 100);
+      const effectiveLockPrice =
+        pos.trailingStopEnabled && pos.entryPrice > 0
+          ? pos.partialTpTaken
+            ? lock && lock.lockPrice !== null
+              ? side === 'SHORT'
+                ? Math.min(lock.lockPrice, breakevenPrice)
+                : Math.max(lock.lockPrice, breakevenPrice)
+              : breakevenPrice
+            : lock && lock.tier >= 1
+              ? lock.lockPrice
+              : null
+          : null;
+
+      // Priority 1: Trailing Profit Lock / Post-TP1 Runner Floor (checked BEFORE SL/BE so profit locks never get degraded to BE/SL)
+      if (effectiveLockPrice !== null) {
+        const lockTriggered =
+          side === 'SHORT' ? livePrice >= effectiveLockPrice : livePrice <= effectiveLockPrice;
+        if (lockTriggered) {
+          if (pos.marketType === 'FUTURES' && !this.state.paperDryRun) {
+            const execPrice = await binanceClient.getFuturesTickerPrice(pos.symbol).catch(() => livePrice);
+            const execBreachedLock =
+              side === 'SHORT' ? execPrice >= effectiveLockPrice : execPrice <= effectiveLockPrice;
+            if (!execBreachedLock) {
+              pos.lastCheckedPrice = execPrice;
+              this.livePricesBySymbol.set(pos.symbol, { price: execPrice, at: Date.now() });
+              this.lastRiskEvalPriceBySymbol.set(pos.symbol, execPrice);
+              if (pos.symbol === this.state.symbol) {
+                this.livePrice = execPrice;
+                this.state.lastCheckedPrice = execPrice;
+              }
+              pos.highestPrice = side === 'LONG' ? Math.max(prevHighest, execPrice) : prevHighest;
+              pos.lowestPrice = side === 'SHORT' ? Math.min(prevLowest, execPrice) : prevLowest;
+              if (lock && lock.tier > prevTier) {
+                pos.profitLockTier = prevTier;
+                pos.trailingArmed = prevTier >= 1;
+                this.syncLegacyPositionFields(true);
+              }
+              botLogger.warn(
+                'TAKEPROFIT',
+                `Held Trailing Lock on ${pos.symbol}: exchange price $${execPrice.toFixed(4)} is still safer than lock $${effectiveLockPrice.toFixed(4)}.`
+              );
+              return;
+            }
+          }
+          const lockedStr = lock && lock.lockedGainPct !== null ? `+${lock.lockedGainPct.toFixed(2)}%` : `+${beFloorPct.toFixed(2)}%`;
+          const lockTierLabel = lock ? Math.max(1, lock.tier) : Math.max(1, pos.profitLockTier ?? 1);
+          const peakLabel = lock ? lock.peakGainPct.toFixed(2) : peakGainBefore.toFixed(2);
+          botLogger.info(
+            'TAKEPROFIT',
+            `Profit Lock ${lockTierLabel}/4 triggered for ${side} ${pos.symbol}! Live=${livePrice.toFixed(4)} secured ${lockedStr} (Peak +${peakLabel}%)`
+          );
+          await this.closePositionBySymbol(pos.symbol, 'TRAILING_STOP');
+          this.emitChange();
+          return;
+        }
+      }
+
+      // Priority 2: Hard Stop-Loss or Fee-Safe Breakeven Shield (only when no Profit Lock tier & no TP1 taken)
+      const activeTier = lock ? Math.max(prevTier, lock.tier) : prevTier;
+      const beArmPct = Math.max(0.60, pos.stopLossPercent * 0.90);
+      const breakevenShieldArmed = !pos.partialTpTaken && activeTier === 0 && peakGainBefore >= beArmPct;
+      const effectiveStopLossPct = breakevenShieldArmed ? -beFloorPct : pos.stopLossPercent;
 
       const stopTriggerPrice = breakevenShieldArmed
-        ? side === 'SHORT'
-          ? pos.entryPrice * (1 - 0.02 / 100)
-          : pos.entryPrice * (1 + 0.02 / 100)
+        ? breakevenPrice
         : side === 'SHORT'
           ? pos.entryPrice * (1 + pos.stopLossPercent / 100)
           : pos.entryPrice * (1 - pos.stopLossPercent / 100);
 
       const slTriggered =
         !pos.partialTpTaken &&
+        activeTier === 0 &&
         (side === 'SHORT' ? livePrice >= stopTriggerPrice : livePrice <= stopTriggerPrice);
       if (slTriggered) {
         if (pos.marketType === 'FUTURES' && !this.state.paperDryRun) {
@@ -2342,14 +2472,14 @@ export class TradingEngine extends EventEmitter {
         }
         botLogger.warn(
           'STOPLOSS',
-          `${breakevenShieldArmed ? 'Breakeven-Shield ' : ''}Stop-Loss triggered for ${side} ${pos.symbol}! Live=${livePrice.toFixed(4)} crossed Trigger=${stopTriggerPrice.toFixed(4)} (${breakevenShieldArmed ? '+0.02% BE' : `-${effectiveStopLossPct}%`})`
+          `${breakevenShieldArmed ? 'Breakeven-Shield ' : ''}Stop-Loss triggered for ${side} ${pos.symbol}! Live=${livePrice.toFixed(4)} crossed Trigger=${stopTriggerPrice.toFixed(4)} (${breakevenShieldArmed ? `+${beFloorPct.toFixed(2)}% BE` : `-${effectiveStopLossPct}%`})`
         );
-        await this.closePositionBySymbol(pos.symbol, 'STOP_LOSS');
+        await this.closePositionBySymbol(pos.symbol, breakevenShieldArmed ? 'TRAILING_STOP' : 'STOP_LOSS');
         this.emitChange();
         return;
       }
 
-      // Partial Take-Profit (50% Scale-Out at TP1 + move remaining 50% runner to fee-safe breakeven)
+      // Priority 3: Partial Take-Profit (50% Scale-Out at TP1 + move remaining 50% runner to fee-safe breakeven)
       const partialTpPct = pos.partialTakeProfitPercent ?? 0;
       if (!pos.partialTpTaken && partialTpPct > 0 && pos.heldQty > 0) {
         const tp1TargetPrice =
@@ -2383,6 +2513,7 @@ export class TradingEngine extends EventEmitter {
         }
       }
 
+      // Priority 4: Full Take-Profit Target
       if (pos.takeProfitPercent > 0) {
         const tpTargetPrice =
           side === 'SHORT'
@@ -2418,90 +2549,6 @@ export class TradingEngine extends EventEmitter {
           await this.closePositionBySymbol(pos.symbol, 'TAKE_PROFIT');
           this.emitChange();
           return;
-        }
-      }
-
-      if (pos.trailingStopEnabled && pos.entryPrice > 0) {
-        const peakPrice = side === 'SHORT' ? lowestPrice : highestPrice;
-        const prevTier = pos.profitLockTier ?? (pos.trailingArmed ? 1 : 0);
-        const lock = computeProfitLock({
-          side,
-          entryPrice: pos.entryPrice,
-          peakPrice,
-          currentTier: prevTier,
-          stopLossPercent: pos.stopLossPercent,
-          trailingActivationPercent: pos.trailingActivationPercent,
-          trailingCallbackPercent: pos.trailingCallbackPercent,
-          feePercentPerSide: this.state.feePercentPerSide,
-        });
-
-        if (lock.tier > prevTier) {
-          pos.profitLockTier = lock.tier;
-          pos.trailingArmed = true;
-          this.syncLegacyPositionFields(true);
-          const lockedStr = lock.lockedGainPct !== null ? `+${lock.lockedGainPct.toFixed(2)}%` : 'fee-safe';
-          const priceStr = lock.lockPrice !== null ? lock.lockPrice.toFixed(4) : '—';
-          botLogger.info(
-            'TAKEPROFIT',
-            `Profit Lock ${lock.tier}/4 armed for ${side} ${pos.symbol} (+${lock.peakGainPct.toFixed(2)}% peak -> floor ${lockedStr} @ ${priceStr})`
-          );
-          this.emitChange();
-        }
-
-        const breakevenPct = Math.max(0.14, this.state.feePercentPerSide * 2 + 0.04);
-        const breakevenPrice =
-          side === 'SHORT'
-            ? pos.entryPrice * (1 - breakevenPct / 100)
-            : pos.entryPrice * (1 + breakevenPct / 100);
-        const effectiveLockPrice = pos.partialTpTaken
-          ? lock.lockPrice !== null
-            ? side === 'SHORT'
-              ? Math.min(lock.lockPrice, breakevenPrice)
-              : Math.max(lock.lockPrice, breakevenPrice)
-            : breakevenPrice
-          : lock.tier >= 1
-            ? lock.lockPrice
-            : null;
-
-        if (effectiveLockPrice !== null) {
-          const lockTriggered =
-            side === 'SHORT' ? livePrice >= effectiveLockPrice : livePrice <= effectiveLockPrice;
-          if (lockTriggered) {
-            if (pos.marketType === 'FUTURES' && !this.state.paperDryRun) {
-              const execPrice = await binanceClient.getFuturesTickerPrice(pos.symbol).catch(() => livePrice);
-              const execBreachedLock =
-                side === 'SHORT' ? execPrice >= effectiveLockPrice : execPrice <= effectiveLockPrice;
-              if (!execBreachedLock) {
-                pos.lastCheckedPrice = execPrice;
-                this.livePricesBySymbol.set(pos.symbol, { price: execPrice, at: Date.now() });
-                this.lastRiskEvalPriceBySymbol.set(pos.symbol, execPrice);
-                if (pos.symbol === this.state.symbol) {
-                  this.livePrice = execPrice;
-                  this.state.lastCheckedPrice = execPrice;
-                }
-                pos.highestPrice = side === 'LONG' ? Math.max(prevHighest, execPrice) : prevHighest;
-                pos.lowestPrice = side === 'SHORT' ? Math.min(prevLowest, execPrice) : prevLowest;
-                if (lock.tier > prevTier) {
-                  pos.profitLockTier = prevTier;
-                  pos.trailingArmed = prevTier >= 1;
-                  this.syncLegacyPositionFields(true);
-                }
-                botLogger.warn(
-                  'TAKEPROFIT',
-                  `Held Trailing Lock on ${pos.symbol}: exchange price $${execPrice.toFixed(4)} is still safer than lock $${effectiveLockPrice.toFixed(4)}.`
-                );
-                return;
-              }
-            }
-            const lockedStr = lock.lockedGainPct !== null ? `+${lock.lockedGainPct.toFixed(2)}%` : `+${breakevenPct.toFixed(2)}%`;
-            botLogger.info(
-              'TAKEPROFIT',
-              `Profit Lock ${Math.max(1, lock.tier)}/4 triggered for ${side} ${pos.symbol}! Live=${livePrice.toFixed(4)} secured ${lockedStr} (Peak +${lock.peakGainPct.toFixed(2)}%)`
-            );
-            await this.closePositionBySymbol(pos.symbol, 'TRAILING_STOP');
-            this.emitChange();
-            return;
-          }
         }
       }
 
@@ -2631,7 +2678,7 @@ export class TradingEngine extends EventEmitter {
     pos.profitLockTier = Math.max(pos.profitLockTier ?? 0, 1) as ProfitLockTier;
     pos.trailingArmed = true;
 
-    const breakevenPct = Math.max(0.14, this.state.feePercentPerSide * 2 + 0.04);
+    const breakevenPct = Math.max(0.18, this.state.feePercentPerSide * 2 + 0.08);
     const breakevenStopPrice =
       activeSide === 'SHORT'
         ? entryPrice * (1 - breakevenPct / 100)
