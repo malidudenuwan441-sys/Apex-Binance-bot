@@ -156,6 +156,11 @@ export class TradingEngine extends EventEmitter {
         this.state.pauseReason = null;
         botLogger.info('STATE', `New UTC day (${today}): daily PnL counter reset and daily loss pause lifted.`);
       }
+      if (!this.state.paused && this.state.consecutiveLosses >= this.state.maxConsecutiveLosses) {
+        this.state.paused = true;
+        this.state.pauseReason = `Paused across UTC day rollover: ${this.state.consecutiveLosses}/${this.state.maxConsecutiveLosses} consecutive losing trades require operator review`;
+        botLogger.warn('STATE', this.state.pauseReason);
+      }
     }
   }
 
@@ -1583,15 +1588,28 @@ export class TradingEngine extends EventEmitter {
       const risk15m = snap15m.autoRisk;
       const blendedAutoRisk =
         risk15m && parentRisk
-          ? {
-              ...risk15m,
-              stopLossPercent: Number(
+          ? (() => {
+              const blendedSl = Number(
                 Math.max(
                   risk15m.stopLossPercent,
                   Math.min(parentRisk.stopLossPercent, risk15m.stopLossPercent * 1.25)
                 ).toFixed(2)
-              ),
-            }
+              );
+              const slScale = risk15m.stopLossPercent > 0 ? blendedSl / risk15m.stopLossPercent : 1;
+              return {
+                ...risk15m,
+                stopLossPercent: blendedSl,
+                trailingActivationPercent: Number(
+                  Math.max(risk15m.trailingActivationPercent, blendedSl * 0.95).toFixed(2)
+                ),
+                trailingCallbackPercent: Number(
+                  Math.min(0.85, Math.max(risk15m.trailingCallbackPercent, risk15m.trailingCallbackPercent * slScale)).toFixed(2)
+                ),
+                takeProfitPercent: Number(
+                  Math.min(7.0, Math.max(risk15m.takeProfitPercent, blendedSl * 3.0)).toFixed(2)
+                ),
+              };
+            })()
           : risk15m ?? parentRisk;
       const blendedSnap: IndicatorSnapshot = blendedAutoRisk
         ? { ...snap15m, autoRisk: blendedAutoRisk }
@@ -2080,7 +2098,26 @@ export class TradingEngine extends EventEmitter {
       return null;
     }
 
-    const recentClose = this.lastClosedAtBySymbol.get(requestedSymbol);
+    // Directional Correlation Guard: cap concurrent same-side altcoin exposure and stop adding into a failing wave
+    const sameSideOpen = this.getOpenPositions().filter((p) => p.positionSide === side);
+    const maxSameSide = Math.max(1, Math.min(2, this.getMaxOpenPositions() - 1));
+    if (sameSideOpen.length >= maxSameSide) {
+      return `Correlation Guard held ${side} ${requestedSymbol}: already holding ${sameSideOpen.length}/${maxSameSide} ${side} positions (${sameSideOpen.map((p) => p.symbol).join(', ')})`;
+    }
+    for (const openPos of sameSideOpen) {
+      const refPx =
+        this.livePricesBySymbol.get(openPos.symbol)?.price ?? openPos.lastCheckedPrice ?? openPos.entryPrice;
+      if (openPos.entryPrice > 0 && refPx > 0) {
+        const movePct =
+          openPos.positionSide === 'SHORT'
+            ? ((openPos.entryPrice - refPx) / openPos.entryPrice) * 100
+            : ((refPx - openPos.entryPrice) / openPos.entryPrice) * 100;
+        if (movePct <= -0.35) {
+          return `Correlation Guard held ${side} ${requestedSymbol}: open ${side} ${openPos.symbol} is currently underwater (${movePct.toFixed(2)}%)`;
+        }
+      }
+    }
+
     const tfMinutes: Record<CandleTimeframe, number> = {
       '1m': 1,
       '3m': 3,
@@ -2091,6 +2128,22 @@ export class TradingEngine extends EventEmitter {
       '4h': 240,
     };
     const candleMs = (tfMinutes[this.state.timeframe] ?? 5) * 60_000;
+
+    // Same-Side Loss Streak Guard: if last 2 closed trades were BOTH losses on this same side within 3h, pause this direction for 2 candles (min 30m)
+    const lastTwoClosed = this.state.tradeHistory.slice(0, 2);
+    if (
+      lastTwoClosed.length === 2 &&
+      lastTwoClosed.every((t) => t.positionSide === side && t.pnlUsdt < 0)
+    ) {
+      const latestLossMs = Date.parse(lastTwoClosed[0].closedAt);
+      const sideCooldownMs = Math.max(1_800_000, candleMs * 2);
+      if (Number.isFinite(latestLossMs) && Date.now() - latestLossMs < sideCooldownMs) {
+        const minsLeft = Math.ceil((sideCooldownMs - (Date.now() - latestLossMs)) / 60_000);
+        return `Directional Streak Guard held ${side} ${requestedSymbol}: last 2 trades were ${side} losses (cooling ${minsLeft}m to avoid reversal pile-up)`;
+      }
+    }
+
+    const recentClose = this.lastClosedAtBySymbol.get(requestedSymbol);
     if (recentClose && recentClose.side === side) {
       const waitMs = recentClose.pnlUsdt < 0 ? Math.max(300_000, candleMs * 4) : 75_000;
       const elapsed = Date.now() - recentClose.atMs;
@@ -2276,8 +2329,8 @@ export class TradingEngine extends EventEmitter {
       const slRiskPct = riskProfile.stopLossPercent + this.state.feePercentPerSide * 2;
       const maxDaily = this.state.maxDailyLossUsdt ?? 0;
       const maxLossBudgetUsdt = Math.max(
-        0.55,
-        Math.min(configuredMargin * 0.11, maxDaily > 0 ? maxDaily * 0.22 : Infinity)
+        0.45,
+        Math.min(configuredMargin * 0.08, maxDaily > 0 ? maxDaily * 0.16 : Infinity)
       );
       const safeNotionalUsdt = slRiskPct > 0 ? maxLossBudgetUsdt / (slRiskPct / 100) : configuredNotional;
       if (safeNotionalUsdt < configuredNotional) {
@@ -3142,19 +3195,29 @@ export class TradingEngine extends EventEmitter {
       this.state.pauseReason = `Daily max loss limit reached (${dailyPnl.toFixed(2)} / -${maxDailyLoss.toFixed(2)} USDT today)`;
       botLogger.warn('STATE', this.state.pauseReason);
     } else if (this.state.consecutiveLosses >= this.state.maxConsecutiveLosses) {
-      // Profit-Aware Guard: NEVER pause the bot on a small consecutive loss streak while today's net realized PnL is still positive!
-      if (dailyPnl <= 0) {
+      // Calculate dollar drawdown across the active losing streak so 3 real Stop-Losses ALWAYS protect prior daily gains
+      let streakLossUsdt = combinedTradePnlUsdt < 0 ? Math.abs(combinedTradePnlUsdt) : 0;
+      const priorLossesToCheck = Math.max(0, this.state.consecutiveLosses - 1);
+      for (let idx = 0; idx < Math.min(priorLossesToCheck, this.state.tradeHistory.length); idx++) {
+        const prev = this.state.tradeHistory[idx];
+        if (prev && prev.pnlUsdt < 0) {
+          streakLossUsdt += Math.abs(prev.pnlUsdt);
+        }
+      }
+      const significantStreakLoss = maxDailyLoss > 0 ? streakLossUsdt >= maxDailyLoss * 0.35 : streakLossUsdt >= 1.75;
+
+      if (dailyPnl <= 0 || significantStreakLoss) {
         this.state.paused = true;
-        this.state.pauseReason = `Auto-paused after ${this.state.consecutiveLosses} consecutive losing trades while daily PnL is ${dailyPnl.toFixed(2)} USDT`;
+        this.state.pauseReason = `Auto-paused after ${this.state.consecutiveLosses} consecutive losses (-$${streakLossUsdt.toFixed(2)} streak drawdown; today ${dailyPnl >= 0 ? '+' : ''}${dailyPnl.toFixed(2)} USDT)`;
         botLogger.warn('STATE', this.state.pauseReason);
-      } else if (this.state.consecutiveLosses >= this.state.maxConsecutiveLosses * 2) {
+      } else if (this.state.consecutiveLosses >= this.state.maxConsecutiveLosses + 1) {
         this.state.paused = true;
-        this.state.pauseReason = `Emergency streak guard paused after ${this.state.consecutiveLosses} consecutive losing trades (today +${dailyPnl.toFixed(2)} USDT)`;
+        this.state.pauseReason = `Hard streak guard paused after ${this.state.consecutiveLosses} consecutive losing trades (today +${dailyPnl.toFixed(2)} USDT)`;
         botLogger.warn('STATE', this.state.pauseReason);
       } else {
         botLogger.warn(
           'STATE',
-          `Profit Shield active: ${this.state.consecutiveLosses} consecutive losses occurred, but today's net PnL remains +${dailyPnl.toFixed(2)} USDT (cap -$${maxDailyLoss.toFixed(2)}) — keeping bot active.`
+          `Profit Shield active: ${this.state.consecutiveLosses} small losses (-$${streakLossUsdt.toFixed(2)}), daily net PnL +${dailyPnl.toFixed(2)} USDT — allowing 1 guarded recovery chance.`
         );
       }
     }

@@ -427,12 +427,14 @@ function buildAutoRisk(
   };
   const [atrMult, minSl, maxSl] = tfSlBounds[timeframe] ?? tfSlBounds['5m'];
   const stopLossPercent = Number(clamp(atrPercent * atrMult, minSl, maxSl).toFixed(2));
+  const trailActMult = timeframe === '30m' ? 1.02 : 0.90;
+  const trailCbMult = timeframe === '30m' ? 0.42 : 0.36;
   const trailingActivationPercent = Number(
-    clamp(Math.max(stopLossPercent * 0.90, roundTripFeePct * 5.2), 0.58, Math.max(1.05, stopLossPercent * 1.18)).toFixed(2)
+    clamp(Math.max(stopLossPercent * trailActMult, roundTripFeePct * 5.2), 0.58, Math.max(1.10, stopLossPercent * 1.22)).toFixed(2)
   );
   const takeProfitPercent = Number(clamp(Math.max(stopLossPercent * 3.0, atrPercent * 4.0), 1.80, 6.5).toFixed(2));
   const trailingCallbackPercent = Number(
-    clamp(Math.max(atrPercent * 0.55, stopLossPercent * 0.36), 0.26, 0.75).toFixed(2)
+    clamp(Math.max(atrPercent * 0.55, stopLossPercent * trailCbMult), 0.26, 0.80).toFixed(2)
   );
   return {
     stopLossPercent,

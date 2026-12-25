@@ -77,8 +77,8 @@ export function computeProfitLock(input: ProfitLockInput): ProfitLockStatus {
   if (tier >= 1 && entryPrice > 0) {
     let minRetainPct = feeFloorPct;
     if (tier === 1) {
-      callbackPct = Math.max(0.22, trailingCallbackPercent * 0.88);
-      minRetainPct = Math.max(feeFloorPct, peakGainPct * 0.64);
+      callbackPct = Math.max(0.24, trailingCallbackPercent * 0.96);
+      minRetainPct = Math.max(feeFloorPct, peakGainPct * 0.60);
     } else if (tier === 2) {
       callbackPct = Math.max(0.16, trailingCallbackPercent * 0.75);
       minRetainPct = Math.max(feeFloorPct + 0.20, peakGainPct * 0.68);
